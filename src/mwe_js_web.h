@@ -67,7 +67,31 @@ JNAT(jw___fetchAbort) {
     if (id > 0 && id < JFCB && jfbusy[id]) { jfbusy[id] = 0; jfcb[id] = jundef(); if (jfabort) jfabort(id); }
     return jundef();
 }
+/* ---- localStorage / sessionStorage persistence (v0.15): the prelude keeps the data, the host stores it ---- */
+static mwe_storage_load_cb jstload;   /* callback types: mwe.h */
+static mwe_storage_save_cb jstsave;
+/* __storeLoad(kind, origin) -> JSON text or undefined */
+JNAT(jw___storeLoad) {
+    char o[512];
+    int n = 0;
+    const char *p;
+    jcopyc(o, sizeof o, jtos(JARG(1)));
+    if (!jstload) return jundef();
+    p = jstload((int)jtonum(JARG(0)), o, &n);
+    if (!p || n < 0) return jundef();
+    return jstrv(n > 0 ? jnewstr(p, n) : &jemptys);
+}
+/* __storeSave(kind, origin, json) */
+JNAT(jw___storeSave) {
+    char o[512];
+    JStr *d = jtos(JARG(2));
+    jcopyc(o, sizeof o, jtos(JARG(1)));
+    if (jstsave) jstsave((int)jtonum(JARG(0)), o, d->d, d->len);
+    return jundef();
+}
 static void jinit_web(void) {
+    jgset("__storeLoad", jobj(jmknat("__storeLoad", jw___storeLoad)));
+    jgset("__storeSave", jobj(jmknat("__storeSave", jw___storeSave)));
     int i;
     for (i = 0; i < JFCB; i++) { jfbusy[i] = 0; jfcb[i] = jundef(); }
     jgset("__fetch", jobj(jmknat("__fetch", jw___fetch)));

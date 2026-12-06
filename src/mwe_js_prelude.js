@@ -630,4 +630,66 @@
     }
   };
   g.XMLHttpRequest.UNSENT = 0; g.XMLHttpRequest.OPENED = 1; g.XMLHttpRequest.HEADERS_RECEIVED = 2; g.XMLHttpRequest.LOADING = 3; g.XMLHttpRequest.DONE = 4;
+  /* ---- Web Storage: localStorage / sessionStorage (a Proxy over an in-memory list; the host persists it) ---- */
+  (function () {
+    var QUOTA = 2097152, stores = [], timer = 0;   /* quota: 2 MiB of key + value characters per origin */
+    function Storage() { throw new TypeError('Illegal constructor'); }
+    Storage.prototype = {};
+    def(Storage.prototype, 'constructor', Storage);
+    function flush() {
+      timer = 0;
+      for (var i = 0; i < stores.length; i++) {
+        var s = stores[i];
+        if (s.dirty && s.persist) { s.dirty = false; var out = []; for (var j = 0; j < s.ks.length; j++) out.push([s.ks[j], s.vs[s.ks[j]]]); g.__storeSave(s.kind, s.origin, JSON.stringify(out)); }
+      }
+    }
+    def(g, '__storeFlush', flush);
+    function make(kind) {
+      var origin = 'null';
+      try { origin = String(g.location.origin); } catch (e) { }
+      var st = { kind: kind, origin: origin, persist: origin !== 'null' && origin !== '', ks: [], vs: Object.create(null), size: 0, dirty: false };
+      if (st.persist) {
+        var j = g.__storeLoad(kind, origin);
+        if (typeof j === 'string' && j) {
+          try { var a = JSON.parse(j); for (var i = 0; i < a.length; i++) { var k = String(a[i][0]), v = String(a[i][1]); if (!(k in st.vs)) st.ks.push(k); else st.size -= k.length + st.vs[k].length; st.vs[k] = v; st.size += k.length + v.length; } } catch (e) { st.ks = []; st.vs = Object.create(null); st.size = 0; }
+        }
+      }
+      stores.push(st);
+      function touch() { st.dirty = true; if (st.persist && !timer) timer = setTimeout(flush, 50); }
+      var m = {
+        getItem: function (k) { k = String(k); return k in st.vs ? st.vs[k] : null; },
+        setItem: function (k, v) {
+          if (arguments.length < 2) throw new TypeError("Failed to execute 'setItem' on 'Storage': 2 arguments required, but only " + arguments.length + ' present.');
+          k = String(k); v = String(v);
+          var old = k in st.vs ? st.vs[k] : null;
+          var ns = st.size + (old === null ? k.length + v.length : v.length - old.length);
+          if (ns > QUOTA) { var e = new Error("Failed to execute 'setItem' on 'Storage': Setting the value of '" + k + "' exceeded the quota."); e.name = 'QuotaExceededError'; e.code = 22; throw e; }
+          if (old === v) return;
+          if (old === null) st.ks.push(k);
+          st.vs[k] = v; st.size = ns; touch();
+        },
+        removeItem: function (k) { k = String(k); if (!(k in st.vs)) return; st.size -= k.length + st.vs[k].length; delete st.vs[k]; st.ks.splice(st.ks.indexOf(k), 1); touch(); },
+        clear: function () { if (!st.ks.length) return; st.ks = []; st.vs = Object.create(null); st.size = 0; touch(); },
+        key: function (n) { n = Math.floor(Number(n)) || 0; return n >= 0 && n < st.ks.length ? st.ks[n] : null; },
+        toString: function () { return '[object Storage]'; }
+      };
+      var target = Object.create(Storage.prototype);
+      return new Proxy(target, {
+        get: function (t, k) {
+          if (typeof k !== 'string') return undefined;
+          if (k === 'length') return st.ks.length;
+          if (Object.prototype.hasOwnProperty.call(m, k)) return m[k];
+          if (k in st.vs) return st.vs[k];
+          return k === 'constructor' ? Storage : Object.prototype[k];
+        },
+        set: function (t, k, v) { if (typeof k === 'string' && !Object.prototype.hasOwnProperty.call(m, k) && k !== 'length') m.setItem(k, v); return true; },
+        has: function (t, k) { return typeof k === 'string' && (k in st.vs || Object.prototype.hasOwnProperty.call(m, k) || k === 'length'); },
+        deleteProperty: function (t, k) { if (typeof k === 'string') m.removeItem(k); return true; },
+        ownKeys: function () { return st.ks.slice(); }
+      });
+    }
+    def(g, 'Storage', Storage);
+    def(g, 'localStorage', make(0));
+    def(g, 'sessionStorage', make(1));
+  })();
 })(typeof globalThis !== 'undefined' ? globalThis : this);

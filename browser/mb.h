@@ -2,7 +2,7 @@
 /* MiniBrowser core <-> platform interface. The core is portable C with no OS calls. */
 #ifndef MB_H
 #define MB_H
-#define MB_VERSION "0.15-b"
+#define MB_VERSION "0.15-c"
 
 /* ---- implemented by the platform layer (mb_win32.c, mb_shot.c) ---- */
 /* Non-blocking TCP sockets (v0.10). Nothing in the core ever waits on the network; the platform layer must
@@ -23,6 +23,8 @@ long long mb_plat_time(void);                           /* seconds since 1970-01
 long long mb_plat_ms(void);                             /* monotonic milliseconds (timers) */
 void mb_plat_alert(const char *utf8, int n);            /* alert() from a script (may block) */
 void mb_plat_log(const char *utf8, int n);              /* console.log output (a debugger/stderr is fine) */
+int  mb_plat_store_read(const char *name, char *buf, int cap);   /* localStorage: bytes of the file `name` in the browser's data folder (0..cap), or -1 if it does not exist */
+void mb_plat_store_write(const char *name, const char *buf, int n); /* create/replace it (best effort; `name` is plain [0-9a-f.json], no folders) */
 void mb_plat_title(const char *utf8, int n);
 void mb_plat_cursor(int hand);
 

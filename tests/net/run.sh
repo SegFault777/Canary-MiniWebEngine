@@ -198,4 +198,14 @@ ok = im.getpixel((60,44+20))[0]>200 and im.getpixel((23,44+58))==(255,255,255)
 open(sys.argv[1]+'/xs_ok','w').write('1' if ok else '0')
 PY
 if [ "$(cat $D/xs_ok)" = 1 ]; then pass=$((pass+1)); echo "PASS  keyframes: rotate() is animated"; else fail=$((fail+1)); echo "FAIL  keyframes: rotate() is animated"; fi
+# Web Storage (v0.15): localStorage persists per origin through MB_STORE_DIR, sessionStorage survives a navigation but not a restart
+mkdir -p "$D/store"
+SO=$(MB_STORE_DIR="$D/store" timeout 60 "$D/mb" $U/ls1.html $D/o.bmp 400 300 --wait 600 2>&1)
+printf '%s' "$SO" | grep -qF "ls1 len=3 key0=a zz=null has=true keys=a,b,k" && { pass=$((pass+1)); echo "PASS  storage: length/key/getItem/in/Object.keys"; } || { fail=$((fail+1)); echo "FAIL  storage basics"; printf '%s\n' "$SO" | head -5; }
+printf '%s' "$SO" | grep -qF "ls1 quota QuotaExceededError 22" && { pass=$((pass+1)); echo "PASS  storage: quota error"; } || { fail=$((fail+1)); echo "FAIL  storage quota"; }
+printf '%s' "$SO" | grep -qF "ls1 str=[object Storage] inst=true len=2" && { pass=$((pass+1)); echo "PASS  storage: String(), instanceof Storage, delete"; } || { fail=$((fail+1)); echo "FAIL  storage object"; }
+printf '%s' "$SO" | grep -qF "ls2 a=1 b=undefined s=x len=2" && { pass=$((pass+1)); echo "PASS  storage: sessionStorage and localStorage survive navigation"; } || { fail=$((fail+1)); echo "FAIL  storage navigation"; }
+MB_STORE_DIR="$D/store" t "storage: localStorage persists across processes, sessionStorage does not" "ls2 a=1 b=undefined s=undefined len=2" $U/ls2.html $D/o.bmp 400 300
+MB_STORE_DIR="$D/store" t "storage: localStorage persists across processes (UTF-8 value)" "ke=한글" $U/ls2.html $D/o.bmp 400 300
+t "storage: without a store directory nothing persists" "ls2 a=undefined b=undefined s=undefined len=0" $U/ls2.html $D/o.bmp 400 300
 echo "net tests: $pass passed, $fail failed"; [ $fail -eq 0 ]

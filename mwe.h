@@ -2,7 +2,7 @@
 /* MiniWebEngine v0.10 public API (build mwe.c with -DMWE_LIB to embed it). */
 #ifndef MWE_H
 #define MWE_H
-#define MWE_VERSION "0.15-b"
+#define MWE_VERSION "0.15-c"
 
 /* Parse html (modified in place; the buffer must stay valid while the page is
  * used) and compute styles. Returns nonzero if the document was truncated. */
@@ -62,6 +62,14 @@ int  mwe_js_fetch_done(int id, int status, const char *headers, const char *body
 /* document.cookie: get() returns the "a=1; b=2" string for the page (HttpOnly cookies left out), set(line) receives what a script
  * assigned ("name=value; Path=/; Max-Age=60"). Without these hooks document.cookie is empty and read-only. */
 void mwe_js_set_cookies(const char *(*get)(void), void (*set)(const char *));
+/* localStorage / sessionStorage persistence. load(kind, origin, &len) returns the JSON text saved for that origin (kind 0 = local,
+ * 1 = session) or NULL; save(kind, origin, data, len) stores it. Opaque origins ("null") are never passed to the host.
+ * mwe_js_flush_storage() writes changes that are still pending (call it before a navigation); without the hooks both
+ * stores live in memory only. */
+typedef const char *(*mwe_storage_load_cb)(int kind, const char *origin, int *len);
+typedef void (*mwe_storage_save_cb)(int kind, const char *origin, const char *data, int len);
+void mwe_js_set_storage(mwe_storage_load_cb load, mwe_storage_save_cb save);
+void mwe_js_flush_storage(void);
 typedef int  (*mwe_poll_cb)(long long *now_ms);
 void mwe_js_set_poll(mwe_poll_cb cb);
 /* Is external script i marked async? (host: fetch it at low priority, run it later with mwe_js_eval) */

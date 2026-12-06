@@ -105,3 +105,5 @@ by `tests/js/run.sh` (language and number formatting checked against Node.js out
 fuzzing including a GC-stress build. `mb_win32.c` was extended (timer, `GetTickCount64`, `MessageBoxW`)
 but still has not been compiled or run on Windows; the CI Windows runner is the first real build.
 No public web site has been tried from the build environment (no network there).
+
+v0.15-c adds `mb_plat_store_read()` / `mb_plat_store_write()` (localStorage files; `mb_store.inc`). The headless host stores them in `$MB_STORE_DIR` and ignores them when it is unset.

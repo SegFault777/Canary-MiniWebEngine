@@ -112,6 +112,10 @@ static char clip[1<<16];static int clipn;   /* in-memory clipboard of the headle
 void mb_plat_clipboard_set(const char*t,int n){if(n>(int)sizeof clip)n=(int)sizeof clip;memcpy(clip,t,(size_t)n);clipn=n;}
 int mb_plat_clipboard_get(char*b,int cap){int n=clipn<cap?clipn:cap;memcpy(b,clip,(size_t)n);return n;}
 int mb_plat_readfile(const char*path,char*buf,int cap){FILE*f=fopen(path,"rb");int n;if(!f)return -1;n=(int)fread(buf,1,(size_t)cap,f);fclose(f);return n;}
+/* localStorage files live in $MB_STORE_DIR (it must exist); without it nothing is persisted */
+static int store_path(const char*nm,char*p,int cap){const char*d=getenv("MB_STORE_DIR");int n;if(!d||!d[0])return 0;n=snprintf(p,(size_t)cap,"%s/%s",d,nm);return n>0&&n<cap;}
+int mb_plat_store_read(const char*nm,char*buf,int cap){char p[1024];FILE*f;int n;if(!store_path(nm,p,sizeof p))return -1;f=fopen(p,"rb");if(!f)return -1;n=(int)fread(buf,1,(size_t)cap,f);fclose(f);return n;}
+void mb_plat_store_write(const char*nm,const char*buf,int n){char p[1024];FILE*f;if(!store_path(nm,p,sizeof p))return;f=fopen(p,"wb");if(!f)return;fwrite(buf,1,(size_t)n,f);fclose(f);}
 long long mb_plat_ms(void){return realms();}
 void mb_plat_alert(const char*s,int n){fprintf(stderr,"alert: %.*s\n",n,s);}
 void mb_plat_log(const char*s,int n){fprintf(stderr,"console: %.*s",n,s);}

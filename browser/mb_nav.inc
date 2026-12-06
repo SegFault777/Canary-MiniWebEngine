@@ -241,6 +241,7 @@ static void page_fail(Rq*r){
 
 static void go(const char*in,int push){
  char u[UC];
+ mwe_js_flush_storage();   /* pending localStorage writes of the page we leave */
  norm(in,u,sizeof u);
  net_cancel_all();
  navgen++;pendpush=push;want_sy=-1;
@@ -328,6 +329,7 @@ void mb_init(const char*start,int w,int h){
  mwe_js_set_fetch_async(js_fetch_start,js_fetch_abort);
  mwe_js_set_poll(js_poll);
  mwe_js_set_cookies(js_cookie_get,js_cookie_set);
+ mwe_js_set_storage(js_store_load,js_store_save);
  Wd=w;Ht=h;sy=0;hn=hi=0;uf=0;
  ufirst=1;go(start&&start[0]?start:"about:home",1);ufirst=0;}
 void mb_resize(int w,int h){Wd=w;Ht=h;if(ready)relayout();}

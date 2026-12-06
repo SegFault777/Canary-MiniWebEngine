@@ -1,5 +1,5 @@
 /* ===================================================================================
- * MiniWebEngine JavaScript subset (v0.15-b)
+ * MiniWebEngine JavaScript subset (v0.15-c)
  * Tree-walking interpreter, mark/sweep heap (collected between events), DOM bindings.
  * No libc, no malloc, no libm. Strings are UTF-8; length/index/slice count code points.
  * ================================================================================== */
@@ -1603,12 +1603,13 @@ static JV jbinop(int op,JV a,JV b){
    k=jkey(a);if(jthrow)return jundef();
    return jbool(jhasprop(b,k));}
   case B_INSTOF:{
-   JV pv;JOb*p;
+   JV pv;JOb*p,*ao;
    if(!jiscallable(b))return jthrowerr(jErrT,"Right-hand side of 'instanceof' is not callable");
    if(a.t!=JT_O)return jbool(0);
    pv=jget(b,K_prototype);if(jthrow)return jundef();
    if(pv.t!=JT_O)return jbool(0);
-   for(p=a.u.o->proto;p;p=p->proto)if(p==pv.u.o)return jbool(1);
+   ao=a.u.o;while(ao&&ao->k==OK_PROXY)ao=ao->env;   /* a Proxy has the prototype of its target */
+   for(p=ao?ao->proto:0;p;p=p->proto)if(p==pv.u.o)return jbool(1);
    return jbool(0);}}
  x=jtonum(a);if(jthrow)return jundef();y=jtonum(b);if(jthrow)return jundef();
  switch(op){
@@ -3926,10 +3927,6 @@ JNAT(jw_decodeURIComponent){
   else b[n++]=s->d[i];}
  r=jsv(b,n);jhdr(b)->ty=BT_FREE;return r;}
 /* Storage */
-JNAT(jst_getItem){JStr*k=jtos(JARG(0));JPr*p;JUNUSED;if(th.t!=JT_O)return jnull();p=jfind(th.u.o,k);return p?p->v:jnull();}
-JNAT(jst_setItem){JStr*k=jtos(JARG(0)),*v=jtos(JARG(1));JUNUSED;if(th.t==JT_O)jsetown(th.u.o,k,jstrv(v));return jundef();}
-JNAT(jst_removeItem){JStr*k=jtos(JARG(0));JUNUSED;if(th.t==JT_O)jdelpr(th.u.o,k);return jundef();}
-JNAT(jst_clear){JUNUSED;if(th.t==JT_O)th.u.o->np=0;return jundef();}
 JNAT(jloc_assign){JUNUSED;jnavto(jtos(JARG(0)));return jundef();}
 JNAT(jloc_reload){JUNUSED;jnavto(jcstr(jurl));return jundef();}
 JNAT(jw_getComputedStyle){JOb*w;N*n=jargn(JARG(0));JUNUSED;if(!n)return jthrowerr(jErrT,"parameter 1 is not of type 'Element'");w=jnewob(OK_STYLE,jStyleProto);w->dn=n;w->fl=2;return jobj(w);}
@@ -4056,8 +4053,6 @@ static void jinit(void){
  o=jplain();jgset("navigator",jobj(o));jsetc(o,"userAgent",jcv("Mozilla/5.0 (compatible; MiniBrowser) MiniWebEngine"));jsetc(o,"language",jcv("en-US"));jsetc(o,"platform",jcv("MiniWin"));jsetc(o,"onLine",jbool(1));
  o=jplain();jgset("screen",jobj(o));jsetc(o,"width",jnum(1024));jsetc(o,"height",jnum(768));
  o=jplain();jgset("history",jobj(o));jdef(o,"pushState",jw_noop);jdef(o,"replaceState",jw_noop);jdef(o,"back",jw_noop);jdef(o,"forward",jw_noop);jsetc(o,"length",jnum(1));
- o=jnewob(OK_PLAIN,jStoreProto);jgset("localStorage",jobj(o));o=jnewob(OK_PLAIN,jStoreProto);jgset("sessionStorage",jobj(o));
- jdef(jStoreProto,"getItem",jst_getItem);jdef(jStoreProto,"setItem",jst_setItem);jdef(jStoreProto,"removeItem",jst_removeItem);jdef(jStoreProto,"clear",jst_clear);
  jdef(jLocProto,"assign",jloc_assign);jdef(jLocProto,"replace",jloc_assign);jdef(jLocProto,"reload",jloc_reload);
  jdef(jGlob,"alert",jw_alert);jdef(jGlob,"confirm",jw_confirm);jdef(jGlob,"prompt",jw_prompt);
  jdef(jGlob,"setTimeout",jw_setTimeout);jdef(jGlob,"setInterval",jw_setInterval);jdef(jGlob,"clearTimeout",jw_clearTimeout);jdef(jGlob,"clearInterval",jw_clearTimeout);
@@ -4168,6 +4163,12 @@ int mwe_js_fetch_done(int id,int status,const char*hd,const char*body,int bl,con
  jcall(cb,jundef(),&rv,1);
  if(jthrow&&!jabort)jreport();
  {int d=jdirty;jleave();return d||jdirty;}}
+void mwe_js_set_storage(mwe_storage_load_cb load,mwe_storage_save_cb save){jstload=load;jstsave=save;}
+void mwe_js_flush_storage(void){ /* write pending localStorage/sessionStorage changes through the host callback */
+ static const char f[]="if(globalThis.__storeFlush)globalThis.__storeFlush()";
+ JAPI
+ if(!jready)return;
+ jenter();jrunsrc(f,(int)sizeof f-1,"flush");jleave();}
 int mwe_js_eval(const char*src,int len){ /* run extra script text (tests / host consoles); 1 = page changed */
  JAPI
  if(!jready)return 0;

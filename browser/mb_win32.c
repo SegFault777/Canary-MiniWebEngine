@@ -142,6 +142,32 @@ int mb_plat_readfile(const char *path, char *buf, int cap){   /* UTF-8 path */
  while(total<(DWORD)cap&&ReadFile(h,buf+total,(DWORD)cap-total,&got,NULL)&&got)total+=got;
  CloseHandle(h);return (int)total;}
 void mb_plat_free(void *p){if(p)HeapFree(GetProcessHeap(),0,p);}
+/* localStorage files: %LOCALAPPDATA%\\MiniBrowser\\storage\\<name> (best effort) */
+static int storepath(const char *nm, WCHAR *w, int cap, int mk){
+ WCHAR base[MAX_PATH];DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",base,MAX_PATH);int i,k;
+ if(n==0||n>=MAX_PATH-40)return 0;
+ for(k=0;base[k];k++)w[k]=base[k];
+ { static const WCHAR a[]=L"\\MiniBrowser",b[]=L"\\storage\\";
+   for(i=0;a[i];i++)w[k++]=a[i];
+   w[k]=0;if(mk)CreateDirectoryW(w,NULL);
+   for(i=0;b[i];i++)w[k++]=b[i];
+   w[k-1]=0;if(mk)CreateDirectoryW(w,NULL);w[k-1]=L'\\';}
+ for(i=0;nm[i]&&k<cap-1;i++)w[k++]=(WCHAR)(unsigned char)nm[i];
+ w[k]=0;return 1;}
+int mb_plat_store_read(const char *nm, char *buf, int cap){
+ WCHAR w[MAX_PATH+64];HANDLE h;DWORD got=0,total=0;
+ if(!storepath(nm,w,MAX_PATH+64,0))return -1;
+ h=CreateFileW(w,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+ if(h==INVALID_HANDLE_VALUE)return -1;
+ while(total<(DWORD)cap&&ReadFile(h,buf+total,(DWORD)cap-total,&got,NULL)&&got)total+=got;
+ CloseHandle(h);return (int)total;}
+void mb_plat_store_write(const char *nm, const char *buf, int n){
+ WCHAR w[MAX_PATH+64];HANDLE h;DWORD put=0;int done=0;
+ if(!storepath(nm,w,MAX_PATH+64,1))return;
+ h=CreateFileW(w,GENERIC_WRITE,0,NULL,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+ if(h==INVALID_HANDLE_VALUE)return;
+ while(done<n&&WriteFile(h,buf+done,(DWORD)(n-done),&put,NULL)&&put)done+=(int)put;
+ CloseHandle(h);}
 
 /* ---- window ---- */
 static void mkdib(int w,int h){
