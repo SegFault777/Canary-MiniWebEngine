@@ -632,7 +632,8 @@
   g.XMLHttpRequest.UNSENT = 0; g.XMLHttpRequest.OPENED = 1; g.XMLHttpRequest.HEADERS_RECEIVED = 2; g.XMLHttpRequest.LOADING = 3; g.XMLHttpRequest.DONE = 4;
   /* ---- Web Storage: localStorage / sessionStorage (a Proxy over an in-memory list; the host persists it) ---- */
   (function () {
-    var QUOTA = 2097152, stores = [], timer = 0;   /* quota: 2 MiB of key + value characters per origin */
+    var QUOTA = 1572864, stores = [], timer = 0;   /* quota: 1.5 MiB of key + value bytes (UTF-8) per origin: the host stores at most 4 MiB of JSON */
+    function bl(x) { return g.__blen(x); }
     function Storage() { throw new TypeError('Illegal constructor'); }
     Storage.prototype = {};
     def(Storage.prototype, 'constructor', Storage);
@@ -651,7 +652,7 @@
       if (st.persist) {
         var j = g.__storeLoad(kind, origin);
         if (typeof j === 'string' && j) {
-          try { var a = JSON.parse(j); for (var i = 0; i < a.length; i++) { var k = String(a[i][0]), v = String(a[i][1]); if (!(k in st.vs)) st.ks.push(k); else st.size -= k.length + st.vs[k].length; st.vs[k] = v; st.size += k.length + v.length; } } catch (e) { st.ks = []; st.vs = Object.create(null); st.size = 0; }
+          try { var a = JSON.parse(j); for (var i = 0; i < a.length; i++) { var k = String(a[i][0]), v = String(a[i][1]); if (!(k in st.vs)) st.ks.push(k); else st.size -= bl(k) + bl(st.vs[k]); st.vs[k] = v; st.size += bl(k) + bl(v); } } catch (e) { st.ks = []; st.vs = Object.create(null); st.size = 0; }
         }
       }
       stores.push(st);
@@ -662,13 +663,13 @@
           if (arguments.length < 2) throw new TypeError("Failed to execute 'setItem' on 'Storage': 2 arguments required, but only " + arguments.length + ' present.');
           k = String(k); v = String(v);
           var old = k in st.vs ? st.vs[k] : null;
-          var ns = st.size + (old === null ? k.length + v.length : v.length - old.length);
+          var ns = st.size + (old === null ? bl(k) + bl(v) : bl(v) - bl(old));
           if (ns > QUOTA) { var e = new Error("Failed to execute 'setItem' on 'Storage': Setting the value of '" + k + "' exceeded the quota."); e.name = 'QuotaExceededError'; e.code = 22; throw e; }
           if (old === v) return;
           if (old === null) st.ks.push(k);
           st.vs[k] = v; st.size = ns; touch();
         },
-        removeItem: function (k) { k = String(k); if (!(k in st.vs)) return; st.size -= k.length + st.vs[k].length; delete st.vs[k]; st.ks.splice(st.ks.indexOf(k), 1); touch(); },
+        removeItem: function (k) { k = String(k); if (!(k in st.vs)) return; st.size -= bl(k) + bl(st.vs[k]); delete st.vs[k]; st.ks.splice(st.ks.indexOf(k), 1); touch(); },
         clear: function () { if (!st.ks.length) return; st.ks = []; st.vs = Object.create(null); st.size = 0; touch(); },
         key: function (n) { n = Math.floor(Number(n)) || 0; return n >= 0 && n < st.ks.length ? st.ks[n] : null; },
         toString: function () { return '[object Storage]'; }
@@ -691,5 +692,387 @@
     def(g, 'Storage', Storage);
     def(g, 'localStorage', make(0));
     def(g, 'sessionStorage', make(1));
+  })();
+  /* ---- IndexedDB (subset): databases live in one JSON document per origin that the host stores (kind 2) ---- */
+  (function () {
+    var MAXJSON = 3900000, state = null, origin = 'null', persist = false, dirty = false, timer = 0;
+    function err(name, msg) { var e = new Error(msg || name); e.name = name; return e; }
+    function load() {
+      if (state) return;
+      state = { dbs: {} };
+      try { origin = String(g.location.origin); } catch (e) { }
+      persist = origin !== 'null' && origin !== '';
+      if (persist) { var j = g.__storeLoad(2, origin); if (typeof j === 'string' && j) { try { var s = JSON.parse(j); if (s && s.dbs) state = s; } catch (e) { } } }
+    }
+    function flushIdb() { timer = 0; if (dirty && persist && state) { dirty = false; g.__storeSave(2, origin, JSON.stringify(state)); } }
+    var prevFlush = g.__storeFlush;
+    def(g, '__storeFlush', function () { if (prevFlush) prevFlush(); flushIdb(); });
+    function clone(v) { return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+    /* keys: numbers < strings < arrays (Date and binary keys are not supported) */
+    function kt(k) { return typeof k === 'number' ? 1 : typeof k === 'string' ? 2 : Array.isArray(k) ? 3 : 0; }
+    function validKey(k) { var t = kt(k); if (!t || k !== k) return false; if (t === 3) for (var i = 0; i < k.length; i++) if (!validKey(k[i])) return false; return true; }
+    function cmp(a, b) {
+      var ta = kt(a), tb = kt(b);
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      if (ta === 3) { for (var i = 0; i < a.length && i < b.length; i++) { var c = cmp(a[i], b[i]); if (c) return c; } return a.length - b.length; }
+      return a < b ? -1 : a > b ? 1 : 0;
+    }
+    function getPath(v, p) {
+      if (Array.isArray(p)) { var r = []; for (var i = 0; i < p.length; i++) { var x = getPath(v, p[i]); if (x === undefined) return undefined; r.push(x); } return r; }
+      if (p === '') return v;
+      var parts = String(p).split('.');
+      for (var j = 0; j < parts.length; j++) { if (v === null || typeof v !== 'object') return undefined; v = v[parts[j]]; }
+      return v;
+    }
+    function setPath(v, p, x) { var parts = p.split('.'); for (var i = 0; i < parts.length - 1; i++) { if (v[parts[i]] === null || typeof v[parts[i]] !== 'object') v[parts[i]] = {}; v = v[parts[i]]; } v[parts[parts.length - 1]] = x; }
+    function validPath(p) { return typeof p === 'string' || (Array.isArray(p) && p.length > 0 && p.every(function (x) { return typeof x === 'string'; })); }
+
+    class IDBKeyRange {
+      constructor(l, u, lo, uo) { this.lower = l; this.upper = u; this.lowerOpen = !!lo; this.upperOpen = !!uo; }
+      includes(k) { if (!validKey(k)) throw err('DataError', 'The parameter is not a valid key.'); return inRange(this, k); }
+      static only(k) { if (!validKey(k)) throw err('DataError', 'The parameter is not a valid key.'); return new IDBKeyRange(k, k, false, false); }
+      static lowerBound(k, o) { if (!validKey(k)) throw err('DataError', 'The parameter is not a valid key.'); return new IDBKeyRange(k, undefined, o, true); }
+      static upperBound(k, o) { if (!validKey(k)) throw err('DataError', 'The parameter is not a valid key.'); return new IDBKeyRange(undefined, k, true, o); }
+      static bound(l, u, lo, uo) {
+        if (!validKey(l) || !validKey(u)) throw err('DataError', 'The parameter is not a valid key.');
+        if (cmp(l, u) > 0 || (cmp(l, u) === 0 && (lo || uo))) throw err('DataError', 'The lower key is greater than the upper key.');
+        return new IDBKeyRange(l, u, lo, uo);
+      }
+    }
+    function inRange(r, k) {
+      if (!r) return true;
+      if (r.lower !== undefined) { var c = cmp(k, r.lower); if (c < 0 || (c === 0 && r.lowerOpen)) return false; }
+      if (r.upper !== undefined) { var d = cmp(k, r.upper); if (d > 0 || (d === 0 && r.upperOpen)) return false; }
+      return true;
+    }
+    function toRange(q) {
+      if (q === undefined || q === null) return null;
+      if (q instanceof IDBKeyRange) return q;
+      return IDBKeyRange.only(q);
+    }
+
+    function mkEvent(target, type, extra) {
+      var ev = { type: type, target: target, currentTarget: target, defaultPrevented: false, bubbles: false, cancelable: type === 'error', preventDefault: function () { this.defaultPrevented = true; }, stopPropagation: function () { } };
+      if (extra) for (var k in extra) ev[k] = extra[k];
+      return ev;
+    }
+    function fire(target, type, extra) {
+      var ev = mkEvent(target, type, extra), h = target['on' + type];
+      try {
+        if (typeof h === 'function') h.call(target, ev);
+        var l = target._l && target._l[type];
+        if (l) for (var i = 0; i < l.length; i++) l[i].call(target, ev);
+      } catch (e) { ev.threw = e; if (g.console && g.console.error) g.console.error(e); }
+      return ev;
+    }
+    function listen(o) {
+      o._l = {};
+      o.addEventListener = function (t, f) { (this._l[t] = this._l[t] || []).push(f); };
+      o.removeEventListener = function (t, f) { var l = this._l[t]; if (l) this._l[t] = l.filter(function (x) { return x !== f; }); };
+      return o;
+    }
+    function nameList(get) { var a = get(); a.contains = function (n) { return a.indexOf(n) >= 0; }; a.item = function (i) { return i < a.length ? a[i] : null; }; return a; }
+
+    function Req(source, tx) {
+      this.result = undefined; this.error = null; this.source = source || null; this.transaction = tx || null; this.readyState = 'pending';
+      this.onsuccess = null; this.onerror = null; listen(this);
+    }
+
+    /* ---- transactions: requests run one per timer tick, writes are rolled back on abort ---- */
+    function Tx(db, names, mode) {
+      this.db = db; this.mode = mode; this.error = null; this.oncomplete = null; this.onerror = null; this.onabort = null;
+      this._names = names; this._q = []; this._done = false; this._pend = false; this._snap = null; this._after = null; this._stores = {}; listen(this);
+      this._kick();
+    }
+    var TP = Tx.prototype;
+    Object.defineProperty(TP, 'objectStoreNames', { get: function () { return nameList(this._list.bind(this)); } });
+    TP._rec = function () { var r = state.dbs[this.db.name]; if (!r) throw err('InvalidStateError', 'The database was deleted.'); return r; };
+    TP._list = function () { if (this._names) return this._names.slice(); var r = state.dbs[this.db.name]; return r ? Object.keys(r.st).sort() : []; };
+    TP._write = function () { if (this.mode === 'readonly') throw err('ReadOnlyError', 'The transaction is read-only.'); if (this._snap === null) this._snap = JSON.stringify(state.dbs[this.db.name] || null); };
+    TP._kick = function () { if (this._pend || this._done) return; this._pend = true; var self = this; setTimeout(function () { self._step(); }, 0); };
+    TP._enq = function (req, fn) {
+      if (this._done) throw err('TransactionInactiveError', 'The transaction has finished.');
+      this._q.push({ req: req, fn: fn }); this._kick();
+    };
+    TP._step = function () {
+      this._pend = false;
+      if (this._done) return;
+      var op = this._q.shift();
+      if (!op) { this._commit(); return; }
+      var ok = true, res;
+      try { res = op.fn(); } catch (e) { ok = false; op.req.error = e; }
+      op.req.readyState = 'done';
+      if (ok) {
+        op.req.result = res;
+        var ev = fire(op.req, 'success');
+        if (ev.threw) { this._abort(err('AbortError', 'A request handler threw an exception.')); return; }
+      } else {
+        var ee = fire(op.req, 'error');
+        if (ee.threw || !ee.defaultPrevented) { this._abort(op.req.error); return; }
+      }
+      this._kick();
+    };
+    TP._finish = function (okay) { this._done = true; var a = this._after; this._after = null; if (a) a(okay); };
+    TP._commit = function () {
+      if (this._snap !== null) {
+        var json = JSON.stringify(state);
+        if (g.__blen(json) > MAXJSON) { this._abort(err('QuotaExceededError', 'The database for this origin is too large (limit about 3.9 MB).')); return; }
+        dirty = true; if (!timer) timer = setTimeout(flushIdb, 50);
+      }
+      this._done = true;
+      fire(this, 'complete');
+      var a = this._after; this._after = null;
+      if (a) a(true);
+    };
+    TP._abort = function (e) {
+      if (this._done) return;
+      this._done = true; this.error = e || null;
+      if (this._snap !== null) { var r = JSON.parse(this._snap); if (r === null) delete state.dbs[this.db.name]; else state.dbs[this.db.name] = r; }
+      var q = this._q; this._q = [];
+      for (var i = 0; i < q.length; i++) { q[i].req.error = err('AbortError', 'The transaction was aborted.'); q[i].req.readyState = 'done'; fire(q[i].req, 'error'); }
+      var a = this._after; this._after = null;
+      if (a) a(false);
+      fire(this, 'abort');
+    };
+    TP.abort = function () { if (this._done) throw err('InvalidStateError', 'The transaction has already finished.'); this._abort(null); };
+    TP.objectStore = function (n) {
+      n = String(n);
+      if (this._done) throw err('InvalidStateError', 'The transaction has finished.');
+      if (this._list().indexOf(n) < 0) throw err('NotFoundError', "The object store '" + n + "' was not found.");
+      return this._stores[n] || (this._stores[n] = new Store(this, n));
+    };
+
+    /* ---- object stores and indexes ---- */
+    function Store(tx, name) {
+      this.transaction = tx; this.name = name;
+    }
+    var SP = Store.prototype;
+    Object.defineProperty(SP, 'indexNames', { get: function () { return nameList(function () { return Object.keys(this._s().ix).sort(); }.bind(this)); } });
+    Object.defineProperty(SP, 'keyPath', { get: function () { return this._s().kp; } });
+    Object.defineProperty(SP, 'autoIncrement', { get: function () { return this._s().ai; } });
+    SP._s = function () { var r = this.transaction._rec(), s = r.st[this.name]; if (!s) throw err('InvalidStateError', 'The object store was deleted.'); return s; };
+    SP._req = function (fn) { var r = new Req(this, this.transaction); this.transaction._enq(r, fn); return r; };
+    function find(recs, key) { var lo = 0, hi = recs.length; while (lo < hi) { var m = (lo + hi) >> 1; if (cmp(recs[m][0], key) < 0) lo = m + 1; else hi = m; } return lo; }
+    function ikeys(ix, val) {
+      var k = getPath(val, ix.kp);
+      if (k === undefined) return [];
+      if (ix.m && Array.isArray(k)) { var out = []; for (var i = 0; i < k.length; i++) if (validKey(k[i]) && !out.some(function (o) { return cmp(o, k[i]) === 0; })) out.push(k[i]); return out; }
+      return validKey(k) ? [k] : [];
+    }
+    function entries(s, ix, range) {
+      var out = [], i, j;
+      for (i = 0; i < s.r.length; i++) {
+        if (!ix) { if (inRange(range, s.r[i][0])) out.push({ k: s.r[i][0], p: s.r[i][0], v: s.r[i][1] }); continue; }
+        var ks = ikeys(ix, s.r[i][1]);
+        for (j = 0; j < ks.length; j++) if (inRange(range, ks[j])) out.push({ k: ks[j], p: s.r[i][0], v: s.r[i][1] });
+      }
+      if (ix) out.sort(function (a, b) { return cmp(a.k, b.k) || cmp(a.p, b.p); });
+      return out;
+    }
+    function store(self, val, key, add) {
+      var s = self._s(), tx = self.transaction;
+      tx._write();
+      val = clone(val);
+      var k;
+      if (s.kp !== null) {
+        if (key !== undefined) throw err('DataError', 'The object store uses in-line keys and the key parameter was provided.');
+        k = getPath(val, s.kp);
+        if (k === undefined) {
+          if (!s.ai || typeof s.kp !== 'string') throw err('DataError', 'Evaluating the object store\'s key path did not yield a value.');
+          if (val === null || typeof val !== 'object') throw err('DataError', 'The value is not an object.');
+          k = s.nk; setPath(val, s.kp, k);
+        }
+      } else if (key === undefined) {
+        if (!s.ai) throw err('DataError', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.');
+        k = s.nk;
+      } else k = key;
+      if (!validKey(k)) throw err('DataError', 'The key is not valid.');
+      if (typeof k === 'number' && s.ai && k >= s.nk) s.nk = Math.floor(k) + 1;
+      var i = find(s.r, k), exists = i < s.r.length && cmp(s.r[i][0], k) === 0;
+      if (exists && add) throw err('ConstraintError', 'A record with the given key already exists in the object store.');
+      for (var n in s.ix) {
+        var ix = s.ix[n]; if (!ix.u) continue;
+        var mine = ikeys(ix, val);
+        for (var j = 0; j < s.r.length; j++) {
+          if (cmp(s.r[j][0], k) === 0) continue;
+          var theirs = ikeys(ix, s.r[j][1]);
+          for (var a = 0; a < mine.length; a++) for (var b = 0; b < theirs.length; b++) if (cmp(mine[a], theirs[b]) === 0) throw err('ConstraintError', "Unable to add or modify data: the unique index '" + n + "' would be violated.");
+        }
+      }
+      if (exists) s.r[i][1] = val; else s.r.splice(i, 0, [k, val]);
+      return k;
+    }
+    SP.put = function (v, key) { var self = this; this.transaction._write(); return this._req(function () { return store(self, v, key, false); }); };
+    SP.add = function (v, key) { var self = this; this.transaction._write(); return this._req(function () { return store(self, v, key, true); }); };
+    SP.get = function (q) { var self = this, r = toRange(q); if (!r) throw err('DataError', 'The parameter is not a valid key.'); return this._req(function () { var e = entries(self._s(), null, r); return e.length ? clone(e[0].v) : undefined; }); };
+    SP.getKey = function (q) { var self = this, r = toRange(q); if (!r) throw err('DataError', 'The parameter is not a valid key.'); return this._req(function () { var e = entries(self._s(), null, r); return e.length ? e[0].p : undefined; }); };
+    SP.getAll = function (q, n) { var self = this, r = toRange(q); return this._req(function () { var e = entries(self._s(), null, r), o = []; for (var i = 0; i < e.length && (!n || i < n); i++) o.push(clone(e[i].v)); return o; }); };
+    SP.getAllKeys = function (q, n) { var self = this, r = toRange(q); return this._req(function () { var e = entries(self._s(), null, r), o = []; for (var i = 0; i < e.length && (!n || i < n); i++) o.push(e[i].p); return o; }); };
+    SP.count = function (q) { var self = this, r = toRange(q); return this._req(function () { return entries(self._s(), null, r).length; }); };
+    SP.delete = function (q) {
+      var self = this, r = toRange(q); if (!r) throw err('DataError', 'The parameter is not a valid key.');
+      this.transaction._write();
+      return this._req(function () { var s = self._s(); s.r = s.r.filter(function (x) { return !inRange(r, x[0]); }); return undefined; });
+    };
+    SP.clear = function () { var self = this; this.transaction._write(); return this._req(function () { self._s().r = []; return undefined; }); };
+    SP.openCursor = function (q, dir) { return openCursor(this, null, toRange(q), dir, false); };
+    SP.openKeyCursor = function (q, dir) { return openCursor(this, null, toRange(q), dir, true); };
+    SP.createIndex = function (name, kp, opt) {
+      var tx = this.transaction; name = String(name);
+      if (tx.mode !== 'versionchange') throw err('InvalidStateError', 'The database is not running a version change transaction.');
+      if (!validPath(kp)) throw err('SyntaxError', 'The keyPath argument contains an invalid key path.');
+      var s = this._s(); if (s.ix[name]) throw err('ConstraintError', 'An index with the specified name already exists.');
+      opt = opt || {};
+      if (Array.isArray(kp) && opt.multiEntry) throw err('InvalidAccessError', 'The keyPath argument was an array and the multiEntry option is true.');
+      tx._write();
+      var ix = s.ix[name] = { kp: kp, u: !!opt.unique, m: !!opt.multiEntry };
+      if (ix.u) { var seen = []; for (var i = 0; i < s.r.length; i++) { var ks = ikeys(ix, s.r[i][1]); for (var j = 0; j < ks.length; j++) { if (seen.some(function (x) { return cmp(x, ks[j]) === 0; })) { delete s.ix[name]; throw err('ConstraintError', 'Unable to create the unique index: existing records contain duplicates.'); } seen.push(ks[j]); } } }
+      return new Index(this, name);
+    };
+    SP.deleteIndex = function (name) {
+      var tx = this.transaction; name = String(name);
+      if (tx.mode !== 'versionchange') throw err('InvalidStateError', 'The database is not running a version change transaction.');
+      var s = this._s(); if (!s.ix[name]) throw err('NotFoundError', 'The index was not found.');
+      tx._write(); delete s.ix[name];
+    };
+    SP.index = function (name) { name = String(name); if (!this._s().ix[name]) throw err('NotFoundError', "The index '" + name + "' was not found."); return new Index(this, name); };
+
+    function Index(st, name) { this.objectStore = st; this.name = name; }
+    var IP = Index.prototype;
+    Object.defineProperty(IP, 'keyPath', { get: function () { return this._ix().kp; } });
+    Object.defineProperty(IP, 'unique', { get: function () { return this._ix().u; } });
+    Object.defineProperty(IP, 'multiEntry', { get: function () { return this._ix().m; } });
+    IP._ix = function () { var ix = this.objectStore._s().ix[this.name]; if (!ix) throw err('InvalidStateError', 'The index was deleted.'); return ix; };
+    IP._req = function (fn) { var r = new Req(this, this.objectStore.transaction); this.objectStore.transaction._enq(r, fn); return r; };
+    IP._e = function (r) { return entries(this.objectStore._s(), this._ix(), r); };
+    IP.get = function (q) { var self = this, r = toRange(q); if (!r) throw err('DataError', 'The parameter is not a valid key.'); return this._req(function () { var e = self._e(r); return e.length ? clone(e[0].v) : undefined; }); };
+    IP.getKey = function (q) { var self = this, r = toRange(q); if (!r) throw err('DataError', 'The parameter is not a valid key.'); return this._req(function () { var e = self._e(r); return e.length ? e[0].p : undefined; }); };
+    IP.getAll = function (q, n) { var self = this, r = toRange(q); return this._req(function () { var e = self._e(r), o = []; for (var i = 0; i < e.length && (!n || i < n); i++) o.push(clone(e[i].v)); return o; }); };
+    IP.getAllKeys = function (q, n) { var self = this, r = toRange(q); return this._req(function () { var e = self._e(r), o = []; for (var i = 0; i < e.length && (!n || i < n); i++) o.push(e[i].p); return o; }); };
+    IP.count = function (q) { var self = this, r = toRange(q); return this._req(function () { return self._e(r).length; }); };
+    IP.openCursor = function (q, dir) { return openCursor(this.objectStore, this.name, toRange(q), dir, false); };
+    IP.openKeyCursor = function (q, dir) { return openCursor(this.objectStore, this.name, toRange(q), dir, true); };
+
+    /* ---- cursors: the matching entries are listed when the cursor is opened, values are read again on update/delete ---- */
+    function openCursor(st, ixname, range, dir, keyOnly) {
+      dir = dir === undefined ? 'next' : String(dir);
+      if (['next', 'nextunique', 'prev', 'prevunique'].indexOf(dir) < 0) throw new TypeError("The provided value '" + dir + "' is not a valid enum value of type IDBCursorDirection.");
+      var tx = st.transaction, req = new Req(ixname === null ? st : new Index(st, ixname), tx), list = null, pos = -1;
+      var cur = { direction: dir, source: req.source, request: req };
+      function load() {
+        var s = st._s(), ix = ixname === null ? null : s.ix[ixname];
+        list = entries(s, ix, range);
+        if (dir.slice(0, 4) === 'prev') list.reverse();
+        if (dir.slice(-6) === 'unique') list = list.filter(function (e, i) { return i === 0 || cmp(e.k, list[i - 1].k) !== 0; });
+      }
+      function show() {
+        if (pos >= list.length) { req.result = null; return null; }
+        var e = list[pos];
+        cur.key = e.k; cur.primaryKey = e.p;
+        if (!keyOnly) cur.value = clone(e.v);
+        req.result = cur; return cur;
+      }
+      function step(n, target) {
+        req.readyState = 'pending'; req.result = undefined;
+        tx._enq(req, function () {
+          if (list === null) load();
+          for (var i = 0; i < n; i++) pos++;
+          if (target !== undefined) { var back = dir.slice(0, 4) === 'prev'; while (pos < list.length && (back ? cmp(list[pos].k, target) > 0 : cmp(list[pos].k, target) < 0)) pos++; }
+          return show();
+        });
+      }
+      cur.continue = function (key) { if (req.readyState !== 'done' || req.result !== cur) throw err('InvalidStateError', 'The cursor is not active.'); if (key !== undefined && !validKey(key)) throw err('DataError', 'The parameter is not a valid key.'); step(1, key); };
+      cur.advance = function (n) { n = Math.floor(Number(n)); if (!(n > 0)) throw new TypeError('A count argument with value 0 (zero) was supplied, must be greater than 0.'); if (req.readyState !== 'done' || req.result !== cur) throw err('InvalidStateError', 'The cursor is not active.'); step(n); };
+      cur.update = function (v) {
+        if (keyOnly) throw err('InvalidStateError', 'The cursor is a key cursor.');
+        var pk = cur.primaryKey, r2 = new Req(cur, tx);
+        tx._write();
+        tx._enq(r2, function () { var s = st._s(); if (s.kp !== null && cmp(getPath(v, s.kp), pk) !== 0) throw err('DataError', 'The effective key of the value differs from the cursor position.'); return store(st, v, s.kp !== null ? undefined : pk, false); });
+        return r2;
+      };
+      cur.delete = function () { var pk = cur.primaryKey, r2 = new Req(cur, tx); tx._write(); tx._enq(r2, function () { var s = st._s(), i = find(s.r, pk); if (i < s.r.length && cmp(s.r[i][0], pk) === 0) s.r.splice(i, 1); return undefined; }); return r2; };
+      step(1);
+      return req;
+    }
+
+    /* ---- connections ---- */
+    function DB(name, version) {
+      this.name = name; this.version = version; this._closed = false; this._vtx = null; this.onversionchange = null; this.onclose = null; this.onerror = null; this.onabort = null; listen(this);
+    }
+    Object.defineProperty(DB.prototype, 'objectStoreNames', { get: function () { var r = state.dbs[this.name]; return nameList(function () { return r ? Object.keys(r.st).sort() : []; }); } });
+    DB.prototype.close = function () { this._closed = true; };
+    DB.prototype.transaction = function (names, mode) {
+      if (this._closed) throw err('InvalidStateError', 'The database connection is closing.');
+      if (this._vtx && !this._vtx._done) throw err('InvalidStateError', 'A version change transaction is running.');
+      names = Array.isArray(names) ? names.map(String) : [String(names)];
+      mode = mode === undefined ? 'readonly' : String(mode);
+      if (mode !== 'readonly' && mode !== 'readwrite') throw new TypeError("The provided value '" + mode + "' is not a valid enum value of type IDBTransactionMode.");
+      if (!names.length) throw err('InvalidAccessError', 'The storeNames parameter is empty.');
+      var r = state.dbs[this.name];
+      for (var i = 0; i < names.length; i++) if (!r || !r.st[names[i]]) throw err('NotFoundError', "One of the specified object stores was not found.");
+      return new Tx(this, names, mode);
+    };
+    DB.prototype.createObjectStore = function (name, opt) {
+      var tx = this._vtx; name = String(name); opt = opt || {};
+      if (!tx || tx._done) throw err('InvalidStateError', 'The database is not running a version change transaction.');
+      var r = tx._rec();
+      if (r.st[name]) throw err('ConstraintError', 'An object store with the specified name already exists.');
+      var kp = opt.keyPath === undefined ? null : opt.keyPath;
+      if (kp !== null && !validPath(kp)) throw err('SyntaxError', 'The keyPath option is not a valid key path.');
+      if (opt.autoIncrement && (kp === '' || Array.isArray(kp))) throw err('InvalidAccessError', 'The autoIncrement option was set but the keyPath option was empty or an array.');
+      tx._write();
+      r.st[name] = { kp: kp, ai: !!opt.autoIncrement, nk: 1, ix: {}, r: [] };
+      return tx.objectStore(name);
+    };
+    DB.prototype.deleteObjectStore = function (name) {
+      var tx = this._vtx; name = String(name);
+      if (!tx || tx._done) throw err('InvalidStateError', 'The database is not running a version change transaction.');
+      var r = tx._rec(); if (!r.st[name]) throw err('NotFoundError', 'The object store was not found.');
+      tx._write(); delete r.st[name]; delete tx._stores[name];
+    };
+
+    var idb = {
+      open: function (name, ver) {
+        name = String(name);
+        if (ver !== undefined) { ver = Math.floor(Number(ver)); if (!(ver >= 1)) throw new TypeError("Failed to execute 'open' on 'IDBFactory': The version provided must be a positive integer."); }
+        var req = new Req(null, null); req.onupgradeneeded = null; req.onblocked = null;
+        setTimeout(function () {
+          load();
+          var rec = state.dbs[name], cur = rec ? rec.v : 0, nv = ver === undefined ? (cur || 1) : ver;
+          req.readyState = 'done';
+          if (nv < cur) { req.error = err('VersionError', 'The requested version (' + nv + ') is less than the existing version (' + cur + ').'); fire(req, 'error'); return; }
+          var db = new DB(name, nv);
+          if (nv === cur) { req.result = db; fire(req, 'success'); return; }
+          var before = rec ? JSON.stringify(rec) : 'null';
+          if (!rec) rec = state.dbs[name] = { v: 0, st: {} };
+          rec.v = nv;
+          var tx = new Tx(db, null, 'versionchange');
+          tx._snap = before; db._vtx = tx; req.transaction = tx; req.result = db;
+          tx._after = function (okay) {
+            db._vtx = null; req.readyState = 'done';
+            if (okay) { req.result = db; fire(req, 'success'); } else { db._closed = true; req.result = undefined; req.error = err('AbortError', 'The upgrade transaction was aborted.'); fire(req, 'error'); }
+          };
+          var ev = fire(req, 'upgradeneeded', { oldVersion: cur, newVersion: nv });
+          if (ev.threw) tx._abort(err('AbortError', 'The upgradeneeded handler threw an exception.'));
+        }, 0);
+        return req;
+      },
+      deleteDatabase: function (name) {
+        name = String(name);
+        var req = new Req(null, null);
+        setTimeout(function () {
+          load(); var rec = state.dbs[name], old = rec ? rec.v : 0;
+          if (rec) { delete state.dbs[name]; dirty = true; if (!timer) timer = setTimeout(flushIdb, 50); }
+          req.readyState = 'done'; req.result = undefined; fire(req, 'success', { oldVersion: old, newVersion: null });
+        }, 0);
+        return req;
+      },
+      databases: function () { load(); return Promise.resolve(Object.keys(state.dbs).sort().map(function (n) { return { name: n, version: state.dbs[n].v }; })); },
+      cmp: function (a, b) { if (!validKey(a) || !validKey(b)) throw err('DataError', 'The parameter is not a valid key.'); return cmp(a, b); }
+    };
+    def(g, 'indexedDB', idb);
+    def(g, 'IDBKeyRange', IDBKeyRange);
+    def(g, 'IDBFactory', function IDBFactory() { throw new TypeError('Illegal constructor'); });
+    def(g, 'IDBDatabase', DB); def(g, 'IDBTransaction', Tx); def(g, 'IDBObjectStore', Store); def(g, 'IDBIndex', Index); def(g, 'IDBRequest', Req); def(g, 'IDBOpenDBRequest', Req);
   })();
 })(typeof globalThis !== 'undefined' ? globalThis : this);

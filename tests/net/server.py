@@ -59,6 +59,11 @@ console.log('main script end');
             if p=="/form.html":return self.send(200,b"""<html><head><title>form</title></head><body>
 <form action="/echo" method="get"><input name=q id=q placeholder="search"><input type=checkbox name=c value=yes checked><select name=s><option value=a>A</option><option value=b selected>B</option></select><input type=submit value=Go name=go></form>
 <form action="/echo" method="post"><textarea name=t>hi</textarea><input name=u value="x y"><button>Post</button></form></body></html>""")
+            if p.startswith("/idb/"):
+                import os
+                fp=os.path.join(os.path.dirname(os.path.abspath(__file__)),"idb",os.path.basename(p))
+                if not os.path.isfile(fp):return self.send(404,b"not found","text/plain")
+                return self.send(200,open(fp,"rb").read())
             if p.startswith("/mods/"):
                 import os
                 fp=os.path.join(os.path.dirname(os.path.abspath(__file__)),"mods",os.path.basename(p))

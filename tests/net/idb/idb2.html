@@ -1,0 +1,17 @@
+<html><head><title>idb2</title></head><body><script>
+var r = indexedDB.open("shop");
+r.onsuccess = function () {
+  var db = r.result;
+  var tx = db.transaction(["items", "kv"]);
+  tx.objectStore("items").getAll().onsuccess = function (e) { console.log("idb2 v" + db.version + " items=" + e.target.result.map(function (x) { return x.name + "=" + x.n; }).join(",")); };
+  tx.objectStore("kv").get("cfg").onsuccess = function (e) { console.log("idb2 cfg=" + JSON.stringify(e.target.result)); };
+  tx.oncomplete = function () {
+    var w = db.transaction("items", "readwrite");
+    w.objectStore("items").add({ name: "next" }).onsuccess = function (e) { console.log("idb2 nextid=" + e.target.result); };
+    indexedDB.databases().then(function (l) { console.log("idb2 dbs=" + JSON.stringify(l)); });
+    var d = indexedDB.deleteDatabase("shop");
+    d.onsuccess = function () { indexedDB.open("shop").onsuccess = function (e) { console.log("idb2 afterdelete v" + e.target.result.version + " stores=" + e.target.result.objectStoreNames.length); }; };
+  };
+};
+r.onerror = function () { console.log("idb2 error " + r.error.name); };
+</script></body></html>

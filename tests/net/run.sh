@@ -208,4 +208,22 @@ printf '%s' "$SO" | grep -qF "ls2 a=1 b=undefined s=x len=2" && { pass=$((pass+1
 MB_STORE_DIR="$D/store" t "storage: localStorage persists across processes, sessionStorage does not" "ls2 a=1 b=undefined s=undefined len=2" $U/ls2.html $D/o.bmp 400 300
 MB_STORE_DIR="$D/store" t "storage: localStorage persists across processes (UTF-8 value)" "ke=한글" $U/ls2.html $D/o.bmp 400 300
 t "storage: without a store directory nothing persists" "ls2 a=undefined b=undefined s=undefined len=0" $U/ls2.html $D/o.bmp 400 300
+# IndexedDB subset (v0.15): upgrade, stores, indexes, ranges, cursors, abort rollback, persistence per origin through MB_STORE_DIR
+IO=$(MB_STORE_DIR="$D/store" timeout 60 "$D/mb" $U/idb/idb1.html $D/o.bmp 400 300 --wait 1500 2>&1)
+chk() { printf '%s' "$IO" | grep -qF -- "$2" && { pass=$((pass+1)); echo "PASS  indexedDB: $1"; } || { fail=$((fail+1)); echo "FAIL  indexedDB: $1 (wanted: $2)"; printf '%s\n' "$IO" | head -8; }; }
+chk "upgradeneeded runs with oldVersion 0 and creates stores" "idb1 upgrade 0->1 stores=0"
+chk "open succeeds, objectStoreNames.contains" "idb1 open v1 stores=true,true,false"
+chk "get/getAll/count on an auto-increment store" "idb1 all=1pen,2ink,3cup"
+chk "unique index violation -> ConstraintError (preventDefault keeps the transaction)" "idb1 dup ConstraintError"
+chk "put returns the key; index get and multiEntry index" "idb1 byTag office=pen"
+chk "key range" "idb1 range 2..3 n=2"
+chk "cursor in reverse order" "idb1 cursor prev 3:cup 2:ink2 1:pen"
+chk "abort rolls the writes back" "idb1 after abort count=3"
+chk "NotFoundError / ReadOnlyError" "idb1 readonly ReadOnlyError"
+chk "cursor update and delete" "idb1 final pen=30,ink2=60"
+IO=$(MB_STORE_DIR="$D/store" timeout 60 "$D/mb" $U/idb/idb2.html $D/o.bmp 400 300 --wait 1500 2>&1)
+chk "data persists across processes" "idb2 v1 items=pen=30,ink2=60"
+chk "out-of-line key value persists" 'idb2 cfg={"a":[1,2]}'
+chk "key generator persists" "idb2 nextid=5"
+chk "deleteDatabase" "idb2 afterdelete v1 stores=0"
 echo "net tests: $pass passed, $fail failed"; [ $fail -eq 0 ]

@@ -1,0 +1,61 @@
+<html><head><title>idb1</title></head><body><script>
+var out = [];
+function log(s) { out.push(s); console.log("idb1 " + s); }
+var open = indexedDB.open("shop", 1);
+open.onupgradeneeded = function (e) {
+  var db = open.result;
+  log("upgrade " + e.oldVersion + "->" + e.newVersion + " stores=" + db.objectStoreNames.length);
+  var st = db.createObjectStore("items", { keyPath: "id", autoIncrement: true });
+  st.createIndex("byName", "name", { unique: true });
+  st.createIndex("byTag", "tags", { multiEntry: true });
+  db.createObjectStore("kv");
+  st.add({ name: "pen", tags: ["office", "blue"], n: 3 });
+  st.add({ name: "ink", tags: ["office"], n: 5 });
+  st.add({ name: "cup", tags: ["home"], n: 1 });
+};
+open.onsuccess = function () {
+  var db = open.result;
+  log("open v" + db.version + " stores=" + db.objectStoreNames.contains("items") + "," + db.objectStoreNames.contains("kv") + "," + db.objectStoreNames.contains("zz"));
+  var tx = db.transaction(["items", "kv"], "readwrite"), it = tx.objectStore("items");
+  tx.oncomplete = function () { step2(db); };
+  it.get(2).onsuccess = function (e) { log("get2=" + e.target.result.name); };
+  it.getAll().onsuccess = function (e) { log("all=" + e.target.result.map(function (x) { return x.id + x.name; }).join(",")); };
+  it.count().onsuccess = function (e) { log("count=" + e.target.result); };
+  var dup = it.add({ name: "pen" });
+  dup.onerror = function (e) { log("dup " + dup.error.name); e.preventDefault(); };
+  it.put({ id: 2, name: "ink2", tags: [], n: 6 }).onsuccess = function (e) { log("put key=" + e.target.result); };
+  tx.objectStore("kv").put({ a: [1, 2] }, "cfg").onsuccess = function () { log("kv put"); };
+  it.index("byName").get("cup").onsuccess = function (e) { log("byName cup id=" + e.target.result.id); };
+  it.index("byTag").getAll("office").onsuccess = function (e) { log("byTag office=" + e.target.result.map(function (x) { return x.name; }).join(",")); };
+  it.getAll(IDBKeyRange.bound(2, 3)).onsuccess = function (e) { log("range 2..3 n=" + e.target.result.length); };
+};
+open.onerror = function () { log("open error " + open.error.name); };
+function step2(db) {
+  var rows = [], tx = db.transaction("items", "readonly");
+  tx.objectStore("items").openCursor(null, "prev").onsuccess = function (e) {
+    var c = e.target.result;
+    if (c) { rows.push(c.key + ":" + c.value.name); c.continue(); } else log("cursor prev " + rows.join(" "));
+  };
+  tx.oncomplete = function () { step3(db); };
+}
+function step3(db) {
+  var tx = db.transaction("items", "readwrite");
+  tx.objectStore("items").add({ name: "gone" }).onsuccess = function (e) { log("added id=" + e.target.result); tx.abort(); };
+  tx.onabort = function () {
+    var t2 = db.transaction("items", "readonly");
+    t2.objectStore("items").count().onsuccess = function (e) { log("after abort count=" + e.target.result); };
+    t2.oncomplete = function () { step4(db); };
+  };
+}
+function step4(db) {
+  try { db.transaction("nope"); } catch (e) { log("notfound " + e.name); }
+  try { db.transaction("items", "readonly").objectStore("items").put({ name: "x" }); } catch (e) { log("readonly " + e.name); }
+  var tx = db.transaction("items", "readwrite"), st = tx.objectStore("items");
+  st.openCursor().onsuccess = function (e) { var c = e.target.result; if (c) { if (c.value.name === "cup") c.delete(); else { var v = c.value; v.n = v.n * 10; c.update(v); } c.continue(); } };
+  tx.oncomplete = function () {
+    var t3 = db.transaction("items");
+    t3.objectStore("items").getAll().onsuccess = function (e) { log("final " + e.target.result.map(function (x) { return x.name + "=" + x.n; }).join(",")); };
+    t3.oncomplete = function () { log("done"); };
+  };
+}
+</script></body></html>
