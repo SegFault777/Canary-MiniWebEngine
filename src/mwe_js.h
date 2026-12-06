@@ -1,5 +1,5 @@
 /* ===================================================================================
- * MiniWebEngine JavaScript subset (v0.15-a)
+ * MiniWebEngine JavaScript subset (v0.15-b)
  * Tree-walking interpreter, mark/sweep heap (collected between events), DOM bindings.
  * No libc, no malloc, no libm. Strings are UTF-8; length/index/slice count code points.
  * ================================================================================== */
@@ -457,7 +457,7 @@ static void jgc(void){
 enum{ND_NUM=1,ND_STR,ND_TPL,ND_ID,ND_THIS,ND_NULL,ND_TRUE,ND_FALSE,ND_ARR,ND_OBJ,ND_FUNC,ND_CLASS,ND_UN,ND_BIN,ND_LOG,ND_ASG,ND_UPD,ND_COND,
  ND_CALL,ND_NEW,ND_MEM,ND_IDX,ND_SPREAD,ND_SEQ,ND_TYPEOF,ND_DEL,ND_VOID,ND_HOLE,ND_OPT,ND_SUPER,ND_PROP,ND_PARM,ND_PATA,ND_PATO,
  ND_VAR,ND_DECL,ND_EXPR,ND_BLOCK,ND_IF,ND_FOR,ND_FORIN,ND_FOROF,ND_WHILE,ND_DO,ND_RET,ND_BRK,ND_CONT,ND_THROW,ND_TRY,ND_SWITCH,ND_CASE,
- ND_EMPTY,ND_FUNCD,ND_CLASSD,ND_LABEL,ND_VARN,ND_MEMBER,ND_REGEX,ND_AWAIT,ND_YIELD,ND_TAG};
+ ND_EMPTY,ND_FUNCD,ND_CLASSD,ND_LABEL,ND_VARN,ND_MEMBER,ND_REGEX,ND_AWAIT,ND_YIELD,ND_TAG,ND_IMPORT,ND_EXPORT,ND_DIMPORT,ND_IMETA};
 enum{B_ADD=1,B_SUB,B_MUL,B_DIV,B_MOD,B_EXP,B_SHL,B_SHR,B_USHR,B_AND,B_OR,B_XOR,B_EQ,B_NE,B_SEQ,B_SNE,B_LT,B_GT,B_LE,B_GE,B_IN,B_INSTOF,
  L_AND=40,L_OR,L_NUL};
 #define JF_ARROW 1
@@ -466,6 +466,8 @@ enum{B_ADD=1,B_SUB,B_MUL,B_DIV,B_MOD,B_EXP,B_SHL,B_SHR,B_USHR,B_AND,B_OR,B_XOR,B
 #define JF_LEX 8
 #define JF_ASYNC 16
 #define JF_GEN 32
+#define JF_MODULE 64                 /* the body of an ES module (v0.15): runs in the module's own environment, may await at top level */
+#define JPR_ALIAS 64                 /* property flag: an import binding; v = record whose proto is the exporting environment and ex the name there */
 #define JF_PREFIX 1
 #define JF_OPT 1
 #define JF_COMP 2
@@ -796,6 +798,12 @@ static JNd*jpprimary(void){
  if(jtk==TK_STR){n=jnd(ND_STR);n->s=jtstr;n->line=jline;jnext();return n;}
  if(jtk==TK_TPL){n=jptpl();jnext();return n;}
  if(jtk==TK_ID){
+  if(jkeqc(jtstr,"import")){   /* import(specifier) and import.meta */
+   JSAVE
+   jnext();
+   if(jis("(")){jnext();n=jnd(ND_DIMPORT);n->line=jline;n->a=jpassign();if(jeat(",")&&!jis(")")){n->b=jpassign();jeat(",");}jexpect(")");return n;}
+   if(jis(".")){jnext();if(jtk==TK_ID&&jkeqc(jtstr,"meta")){jnext();return jnd(ND_IMETA);}}
+   JREST}
   if(jkw("function")){jnext();return jpfunc(0,0);}
   if(jkw("class")){jnext();return jpclass(0);}
   if(jkw("this")){n=jnd(ND_THIS);jnext();return n;}
@@ -1017,6 +1025,82 @@ static JNd*jpblock(void){
   if(s&&(s->t==ND_FUNCD||s->t==ND_CLASSD||(s->t==ND_VAR&&s->op>0)))b->fl|=JF_LEX;
   if(t)t->nx=s;else h=s;t=s;}
  jexpect("}");b->a=h;return b;}
+/* ---- ES modules (v0.15): import / export; the statements are recorded in jmodh (the list is attached to the program node as ->d) ---- */
+static int jmodparse,jparsefl;static JNd*jmodh,*jmodt;
+static JNd*jmodrec(int t,JStr*spec){JNd*r=jnd(t);r->s=spec;r->line=jline;if(jmodt)jmodt->nx=r;else jmodh=r;jmodt=r;return r;}
+static void jmodexp(JStr*name,JStr*local){JNd*r=jmodrec(ND_EXPORT,name);r->op=1;r->b=jnd(ND_ID);r->b->s=local;}   /* op 1: a local binding */
+static void jmodnames(JNd*p){JNd*c;if(!p)return;if(p->t==ND_ID)jmodexp(p->s,p->s);else if(p->t==ND_PATA||p->t==ND_PATO)for(c=p->a;c;c=c->nx)jmodnames(c->a);}
+static JStr*jmodname(void){JStr*r;if(jtk!=TK_ID&&jtk!=TK_STR){jperr("expected a name");return jintern("",0);}r=jtstr;jnext();return r;}
+static void jmodfrom(JNd*r){
+ if(!(jtk==TK_ID&&jkeqc(jtstr,"from"))){jperr("expected 'from'");return;}
+ jnext();
+ if(jtk!=TK_STR){jperr("expected a module specifier");return;}
+ r->s=jtstr;jnext();
+ if(jtk==TK_ID&&(jkeqc(jtstr,"with")||jkeqc(jtstr,"assert"))){   /* import attributes: only type: 'json' means something */
+  jnext();
+  if(jis("{")){jnext();while(!jis("}")&&jtk!=TK_EOF){if((jtk==TK_STR||jtk==TK_ID)&&jkeqc(jtstr,"json"))r->x|=1;jnext();}jexpect("}");}}}
+static JNd*jpimport(void){   /* after 'import' */
+ JNd*r=jmodrec(ND_IMPORT,0),*h=0,*t=0,*c;
+ if(jtk==TK_STR){r->s=jtstr;jnext();jsemi();return jnd(ND_EMPTY);}
+ if(jtk==TK_ID){
+  c=jnd(ND_PROP);c->s=jintern("default",7);c->b=jnd(ND_ID);c->b->s=jtstr;jnext();h=t=c;
+  if(jis(","))jnext();}
+ if(jis("*")){
+  jnext();
+  if(!(jtk==TK_ID&&jkeqc(jtstr,"as"))){jperr("expected 'as'");return jnd(ND_EMPTY);}
+  jnext();
+  c=jnd(ND_PROP);c->s=jintern("*",1);c->b=jnd(ND_ID);c->b->s=jtstr;jnext();
+  if(t)t->nx=c;else h=c;t=c;}
+ else if(jis("{")){
+  jnext();
+  while(!jis("}")&&jtk!=TK_EOF&&!jpfail){
+   JStr*imp=jmodname(),*loc=imp;
+   if(jtk==TK_ID&&jkeqc(jtstr,"as")){jnext();loc=jtstr;jnext();}
+   c=jnd(ND_PROP);c->s=imp;c->b=jnd(ND_ID);c->b->s=loc;
+   if(t)t->nx=c;else h=c;t=c;
+   if(!jeat(","))break;}
+  jexpect("}");}
+ r->a=h;jmodfrom(r);jsemi();return jnd(ND_EMPTY);}
+static JNd*jpexport(void){   /* after 'export' */
+ JNd*s,*r;
+ if(jkw("default")){
+  int named=0;
+  jnext();
+  if(jkw("function")||jkw("class")||(jtk==TK_ID&&jkeqc(jtstr,"async"))){
+   JSAVE
+   if(jkeqc(jtstr,"async"))jnext();
+   if(jkw("function")){jnext();if(jis("*"))jnext();named=jtk==TK_ID&&!jisres(jtstr);}
+   else if(jkw("class")){jnext();named=jtk==TK_ID&&!jkw("extends");}
+   JREST
+   if(named){s=jpstmt();if(s&&s->s)jmodexp(jintern("default",7),s->s);return s;}}
+  {JNd*e=jpassign(),*v,*d;
+   jsemi();
+   v=jnd(ND_VAR);v->op=2;v->line=jline;d=jnd(ND_DECL);d->line=jline;d->a=jnd(ND_ID);d->a->s=jintern("*default*",9);d->b=e;v->a=d;
+   jmodexp(jintern("default",7),jintern("*default*",9));return v;}}
+ if(jis("{")){
+  JNd*h=0,*t=0,*c;
+  jnext();
+  while(!jis("}")&&jtk!=TK_EOF&&!jpfail){
+   JStr*loc=jmodname(),*ex=loc;
+   if(jtk==TK_ID&&jkeqc(jtstr,"as")){jnext();ex=jmodname();}
+   c=jnd(ND_PROP);c->s=ex;c->b=jnd(ND_ID);c->b->s=loc;
+   if(t)t->nx=c;else h=c;t=c;
+   if(!jeat(","))break;}
+  jexpect("}");
+  if(jtk==TK_ID&&jkeqc(jtstr,"from")){r=jmodrec(ND_EXPORT,0);r->op=2;r->a=h;jmodfrom(r);}   /* op 2: re-export of named bindings */
+  else for(c=h;c;c=c->nx)jmodexp(c->s,c->b->s);
+  jsemi();return jnd(ND_EMPTY);}
+ if(jis("*")){
+  jnext();
+  r=jmodrec(ND_EXPORT,0);r->op=3;                                                                   /* op 3: export * from */
+  if(jtk==TK_ID&&jkeqc(jtstr,"as")){jnext();r->op=4;r->b=jnd(ND_ID);r->b->s=jmodname();}      /* op 4: export * as ns from */
+  jmodfrom(r);jsemi();return jnd(ND_EMPTY);}
+ s=jpstmt();
+ if(s){
+  if(s->t==ND_FUNCD||s->t==ND_CLASSD){if(s->s)jmodexp(s->s,s->s);}
+  else if(s->t==ND_VAR){JNd*d;for(d=s->a;d;d=d->nx)jmodnames(d->a);}
+  else jperr("unsupported export");}
+ return s;}
 static JNd*jpstmt(void){
  JNd*s,*c;JStr*lbl=0;
  if(jtk==TK_P){
@@ -1025,6 +1109,9 @@ static JNd*jpstmt(void){
  if(jtk==TK_ID){
   if(jkw("var")||jkw("let")||jkw("const")){
    int k=jkw("var")?0:jkw("let")?1:2;jnext();s=jpvar(k);jsemi();return s;}
+  if(jmodparse&&jfnc&&(jfnc->fl&JF_MODULE)){   /* import / export declarations (import( and import.meta are expressions) */
+   if(jkeqc(jtstr,"import")){JSAVE jnext();if(!jis("(")&&!jis("."))return jpimport();JREST}
+   if(jkeqc(jtstr,"export")){jnext();return jpexport();}}
   if(jkw("function")){
    jnext();s=jnd(ND_FUNCD);s->line=jline;s->a=jpfunc(0,0);s->s=s->a->s;return s;}
   if(jkeqc(jtstr,"async")){   /* async function declaration */
@@ -1115,11 +1202,12 @@ static JNd*jpstmt(void){
 static JNd*jparse(const char*src,int n){
  JNd*prog=jnd(ND_FUNC),*h=0,*t=0,*s;
  jsrc=src;jpos=0;jend=n;jline=1;jpfail=0;jperrm[0]=0;jnoin=0;
+  prog->fl=(unsigned char)jparsefl;jmodh=jmodt=0;
  jfnc=prog;jnext();
  while(jtk!=TK_EOF&&!jpfail){
   s=jpstmt();
   if(t)t->nx=s;else h=s;t=s;}
- prog->b=jnd(ND_BLOCK);prog->b->a=h;
+ prog->b=jnd(ND_BLOCK);prog->b->a=h;prog->d=jmodh;
  jfnc=0;
  return prog;}
 
@@ -1367,9 +1455,9 @@ static JV jcallfn0(JOb*fo,JV thisv,JV*args,int argc,int isnew){
  if(jdepth>=JMAXDEPTH)return jthrowerr(jErrR,"Maximum call stack size exceeded");
  {volatile char sk;if(jstklim&&(char*)&sk<jstklim)return jthrowerr(jErrR,"Maximum call stack size exceeded");}
  jdepth++;
- env=jnewenv(fo->env);
+ env=(f->fl&JF_MODULE)?fo->env:jnewenv(fo->env);
  if(!(f->fl&JF_ARROW)){
-  if((thisv.t==JT_U||thisv.t==JT_NUL)&&!(fo->fl&2))thisv=jobj(jGlob);
+  if((thisv.t==JT_U||thisv.t==JT_NUL)&&!(fo->fl&2)&&!(f->fl&JF_MODULE))thisv=jobj(jGlob);
   jaddpr(env,K_this,thisv,0);
   if(f->fl&JF_ARGS){JOb*a=jnewarr(argc);int k;for(k=0;k<argc;k++)jarrpush(a,args[k]);jaddpr(env,K_args,jobj(a),0);}}
  for(p=f->a;p;p=p->nx){
@@ -1384,7 +1472,7 @@ static JV jcallfn0(JOb*fo,JV thisv,JV*args,int argc,int isnew){
   else if(p->a){jbindpat(p->a,v,env,0);if(jthrow){jdepth--;return jundef();}}}
  {JNd*vn;for(vn=f->c;vn;vn=vn->nx)if(!jfind(env,vn->s))jaddpr(env,vn->s,jundef(),0);}
  if(f->fl&JF_EXPR){v=jev(f->b,env);jdepth--;return jthrow?jundef():v;}
- jhoist(f->b->a,env);
+ if(!(f->fl&JF_MODULE))jhoist(f->b->a,env);   /* a module's functions were hoisted when it was compiled */
  {int c=jexeclist(f->b->a,env);
   jdepth--;
   if(c==JC_THROW){jthrow=1;return jundef();}
@@ -1479,9 +1567,14 @@ static JV jthrowprop(JV base,JStr*key,const char*verb){
  for(i=0;i<key->len&&n<240;i++)b[n++]=key->d[i];
  b[n++]='\'';b[n++]=')';b[n]=0;
  return jthrowerr(jErrT,b);}
+static JV jaliasget(JPr*p,JStr*name){   /* an import binding reads the exporting module's variable (live) */
+ JPr*q=p;int d=0;
+ while(q&&(q->fl&JPR_ALIAS)&&d++<32){JOb*b=q->v.u.o;q=jfind(b->proto,b->ex.u.s);}
+ if(!q)return jthrowerr2(jErrF,"Cannot access '",name,"' before initialization");
+ return q->v;}
 static void jassignid(JStr*name,JV v,JOb*env){
  JPr*p=jlookup(env,name);
- if(p){if(p->fl&2){jthrowerr(jErrT,"Assignment to constant variable.");return;}p->v=v;return;}
+ if(p){if(p->fl&(2|JPR_ALIAS)){jthrowerr(jErrT,"Assignment to constant variable.");return;}p->v=v;return;}
  jaddpr(jGlob,name,v,0);}
 static JV jbinop(int op,JV a,JV b){
  double x,y;
@@ -1652,9 +1745,20 @@ static JV jev(JNd*n,JOb*env){
   case ND_NULL:return jnull();
   case ND_TRUE:return jbool(1);
   case ND_FALSE:return jbool(0);
+  case ND_DIMPORT:{
+   JV sp=jev(n->a,env),av[3],f;JPr*u;
+   if(jthrow)return jundef();
+   av[2]=n->b?jev(n->b,env):jundef();
+   if(jthrow)return jundef();
+   u=jlookup(env,jintc("*url*"));
+   av[0]=sp;av[1]=u?u->v:jundef();
+   f=jget(jobj(jGlob),jintc("__dynimport"));
+   return jcall(f,jundef(),av,3);}
+  case ND_IMETA:{JPr*m=jlookup(env,jintc("*meta*"));return m?m->v:jundef();}
   case ND_THIS:{JPr*p=jlookup(env,K_this);return p?p->v:jobj(jGlob);}
   case ND_ID:{
    JPr*p=jlookup(env,n->s);
+   if(p&&(p->fl&JPR_ALIAS))return jaliasget(p,n->s);
    if(p)return p->v;
    return jthrowerr2(jErrF,"",n->s," is not defined");}
   case ND_TPL:{
@@ -1761,7 +1865,7 @@ static JV jev(JNd*n,JOb*env){
     case '~':{double d=jtonum(a);return jnum(~jtoi32(d));}}
    return jundef();
   case ND_TYPEOF:
-   if(n->a->t==ND_ID){JPr*p=jlookup(env,n->a->s);if(!p)return jcv("undefined");a=p->v;}
+   if(n->a->t==ND_ID){JPr*p=jlookup(env,n->a->s);if(!p)return jcv("undefined");a=(p->fl&JPR_ALIAS)?jaliasget(p,n->a->s):p->v;}
    else{a=jev(n->a,env);if(jthrow)return jundef();}
    return jstrv(jtypeof(a));
   case ND_VOID:jev(n->a,env);return jundef();
@@ -3841,6 +3945,7 @@ static JOb*jplain(void){return jnewob(OK_PLAIN,jObjProto);}
 static void jconst(JOb*o,const char*n,double d){jaddpr(o,jcstr(n),jnum(d),3);}
 #include "mwe_js_async.h"
 #include "mwe_js_typed.h"
+#include "mwe_js_module.h"
 #include "mwe_js_web.h"
 #include "mwe_js_proxy.h"
 static void jmemfree(void){mem_rel(jhp);mem_rel(jbm);mem_rel(jast);mem_rel(jstk);mem_rel(jlexb);mem_rel(jserb);jhp=0;jbm=0;jast=0;jstk=0;jlexb=0;jserb=0;}
@@ -3943,6 +4048,7 @@ static void jinit(void){
  jdef(jSetProto,"add",js_add);jdef(jSetProto,"has",jm_has);jdef(jSetProto,"delete",jm_delete);jdef(jSetProto,"clear",jm_clear);
  jdef(jSetProto,"forEach",jm_forEach);jdef(jSetProto,"keys",jm_values);jdef(jSetProto,"values",jm_values);jdef(jSetProto,"entries",jm_entries);
  jty_init();   /* ArrayBuffer, typed arrays, DataView (v0.15) */
+ jmod_init();   /* ES module natives (v0.15) */
  jctor("RegExp",jf_RegExp,jRxProto);jdef(jRxProto,"test",jrx_test);jdef(jRxProto,"exec",jrx_exec);jdef(jRxProto,"toString",jrx_toString);
  /* console, misc */
  o=jplain();jgset("console",jobj(o));jdef(o,"log",jc_log);jdef(o,"info",jc_log);jdef(o,"debug",jc_log);jdef(o,"warn",jc_warn);jdef(o,"error",jc_error);
@@ -3992,10 +4098,14 @@ static int jscript_ok(N*e){
  for(j=0;ok[j];j++){int l=0;while(ok[j][l])l++;for(i=0;i+l<=t.n;i++)if(seq((S){t.p+i,l},ok[j]))return 1;}
  return 0;}
 static void jrecscript(N*e){
- S sr;
- if(jnscr>=JMAXSCR||!jscript_ok(e))return;
+ S sr,ty;int kind=0;
+ if(jnscr>=JMAXSCR)return;
+ ty=getattr(e,"type");
+ if(ty.p&&ty.n&&seq(trim(ty),"module"))kind=1;
+ else if(ty.p&&ty.n&&seq(trim(ty),"importmap"))kind=2;
+ else if(!jscript_ok(e))return;
  sr=getattr(e,"src");
- jscr[jnscr].nd=e;jscr[jnscr].ext=0;jscr[jnscr].async=0;jscr[jnscr].src=(S){0,0};
+ jscr[jnscr].nd=e;jscr[jnscr].ext=0;jscr[jnscr].async=0;jscr[jnscr].kind=kind;jscr[jnscr].src=(S){0,0};
  if(sr.p&&sr.n){jscr[jnscr].ext=1;jscr[jnscr].src=dec(sr);{S as=getattr(e,"async");jscr[jnscr].async=as.p!=0;}}
  jnscr++;}
 static void jrunsrc(const char*src,int n,const char*what){
@@ -4025,6 +4135,13 @@ int mwe_js_run(void){
   if(jscr[i].ext){if(ei<JMAXSCR){src=jextp[ei];n=jextn[ei];}ei++;if(!src)continue;}
   else{jsern=0;jn_text(jscr[i].nd);src=jserb;n=jsern;}
   if(!n)continue;
+  if(jscr[i].kind){   /* module scripts and import maps go to the loader in the prelude */
+   JV av[2],f=jget(jobj(jGlob),jintc(jscr[i].kind==1?"__runModule":"__importMap"));
+   av[0]=jstrv(jnewstr(src,n));av[1]=jstrv(jscr[i].ext?jnewstr(jscr[i].src.p,jscr[i].src.n):&jemptys);
+   jsteps=0;jdepth=0;jthrow=0;jabort=0;
+   if(jiscallable(f))jcall(f,jundef(),av,2);
+   if(jthrow&&!jabort)jreport();
+   continue;}
   jrunsrc(src,n,nm);
   if(joom||jtop>(2<<20)){jgc();joom=0;}
   }

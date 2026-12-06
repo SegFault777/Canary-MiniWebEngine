@@ -122,6 +122,11 @@ requestAnimationFrame(f);var c=requestAnimationFrame(function(){document.title='
 </script></body></html>
 HTML
 t "rAF: timestamp argument, 5 frames, cancel" "title: raf done 5 number" "file://$D/raf.html" $D/o.bmp 200 100 --wait 500
+# ES modules (v0.15): the output of tests/net/mods/main.js is Node's, byte for byte (cycles, re-exports, live bindings, top-level await, JSON, import())
+t "modules: import/export graph = Node's output" "$(cat tests/net/mods/main.out)" "http://127.0.0.1:$PORT/mods.html" $D/o.bmp 300 200 --wait 3000
+t "modules: import map (bare specifiers, prefix match)" "map 5 1 42" "http://127.0.0.1:$PORT/mods-map.html" $D/o.bmp 300 200 --wait 1500
+t "modules: import() from a classic script, bare specifier rejected" "bare TypeError" "http://127.0.0.1:$PORT/mods-dyn.html" $D/o.bmp 300 200 --wait 1500
+t "modules: inline module with top-level await and import.meta" "inline-tla N string true" "http://127.0.0.1:$PORT/mods-dyn.html" $D/o.bmp 300 200 --wait 1500
 # binary bodies (v0.15): fetch(...).arrayBuffer(), a Uint8Array request body, XMLHttpRequest responseType arraybuffer
 t "binary: fetch/XHR bytes round trip" "title: bin 256 32640 0.255.128.10.13.200.0 256 65279 3020100" "http://127.0.0.1:$PORT/bin.html" $D/o.bmp 200 100 --wait 1500
 # CSS @keyframes / animation and transition (v0.14); negative delays start them half way, so the colours are deterministic (progress ~0.5)

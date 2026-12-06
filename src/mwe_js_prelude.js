@@ -166,6 +166,158 @@
   TP[Symbol.iterator] = TP.values;
   TA.from = function (src, f, t) { return new this(Array.from(src, f, t)); };
   TA.of = function () { return new this(Array.from(arguments)); };
+  /* ---- ES modules (v0.15): URL resolution, cache, graph loading, linking, evaluation order, namespaces, import(), import maps ----
+   * Natives: __modCompile / __modAlias / __modGet / __modRun / __modEnv / __modDecl (mwe_js_module.h). A module body runs as an async
+   * function in its own environment, so top-level await works; imported bindings are live aliases of the exporting module's variables. */
+  var modCache = {}, modCount = 0, importMap = { imports: {}, scopes: {} };
+  function docBase() { return (g.location && g.location.href) || 'about:blank'; }
+  function mapLookup(table, spec) {
+    var best = null, k;
+    for (k in table) {
+      if (k === spec) return table[k];
+      if (k.charAt(k.length - 1) === '/' && spec.indexOf(k) === 0 && (best === null || k.length > best.length)) best = k;
+    }
+    return best === null ? null : (table[best] === null ? null : table[best] + spec.slice(best.length));
+  }
+  function resolveSpec(spec, base) {
+    var m = null, k, scope = null;
+    for (k in importMap.scopes) if (base.indexOf(k) === 0 && (scope === null || k.length > scope.length)) scope = k;
+    if (scope !== null) m = mapLookup(importMap.scopes[scope], spec);
+    if (m === null) m = mapLookup(importMap.imports, spec);
+    if (m !== null) spec = new URL(m, docBase()).href;
+    if (/^[a-zA-Z][a-zA-Z0-9+.\-]*:/.test(spec)) return new URL(spec).href;
+    if (spec.charAt(0) === '/' || spec.indexOf('./') === 0 || spec.indexOf('../') === 0) return new URL(spec, base).href;
+    throw new TypeError("Failed to resolve module specifier '" + spec + "'. Relative references must start with either \"/\", \"./\", or \"../\".");
+  }
+  function fetchSource(url) {
+    if (url.indexOf('data:') === 0) {
+      var c = url.indexOf(','), head = url.slice(5, c), body = url.slice(c + 1);
+      return Promise.resolve(/;base64$/.test(head) ? g.atob(body) : decodeURIComponent(body));
+    }
+    return fetch(url).then(function (r) { if (!r.ok) throw new TypeError("Failed to fetch dynamically imported module: " + url + " (status " + r.status + ")"); return r.text(); });
+  }
+  function ckey(url, json) { return json ? url + '|json' : url; }
+  function entryFromText(url, text, json) {
+    var e = { url: url, key: ckey(url, json), json: json, deps: [], ns: null, evalp: null };
+    modCache[e.key] = e;
+    try {
+      if (json) { e.env = g.__modEnv(); g.__modDecl(e.env, '*default*', JSON.parse(text)); e.R = null; }
+      else {
+        e.R = g.__modCompile(url, text); e.env = e.R.env;
+        e.R.requests.forEach(function (spec) { e.deps.push({ spec: spec, url: resolveSpec(spec, url), json: e.R.attrs[spec] === 'json' }); });
+      }
+    } catch (err) { delete modCache[e.key]; throw err; }
+    e.fetched = Promise.resolve(e);
+    e.deps.forEach(function (d) { ensure(d.url, d.json); });
+    return e;
+  }
+  function ensure(url, json) {
+    var k = ckey(url, json), e = modCache[k];
+    if (e) return e;
+    e = modCache[k] = { url: url, key: k, json: json, deps: [], ns: null, evalp: null };
+    e.fetched = fetchSource(url).then(function (text) {
+      if (json) { e.env = g.__modEnv(); g.__modDecl(e.env, '*default*', JSON.parse(text)); e.R = null; return e; }
+      e.R = g.__modCompile(url, text); e.env = e.R.env;
+      e.R.requests.forEach(function (spec) { e.deps.push({ spec: spec, url: resolveSpec(spec, url), json: e.R.attrs[spec] === 'json' }); });
+      e.deps.forEach(function (d) { ensure(d.url, d.json); });
+      return e;
+    });
+    e.fetched.catch(function () { delete modCache[k]; });
+    return e;
+  }
+  function depEntry(e, spec) { for (var i = 0; i < e.deps.length; i++) if (e.deps[i].spec === spec) return modCache[ckey(e.deps[i].url, e.deps[i].json)]; throw new Error('module request not loaded: ' + spec); }
+  function loadGraph(e, seen) {
+    if (seen[e.key]) return Promise.resolve();
+    seen[e.key] = 1;
+    return e.fetched.then(function () { return Promise.all(e.deps.map(function (d) { return loadGraph(ensure(d.url, d.json), seen); })); });
+  }
+  function resolveExport(e, name, visiting) {
+    var R = e.R, i, vk = e.key + '\0' + name;
+    visiting = visiting || {};
+    if (visiting[vk]) return null;
+    visiting[vk] = 1;
+    if (!R) return name === 'default' ? { env: e.env, local: '*default*' } : null;
+    for (i = 0; i < R.exports.length; i++) if (R.exports[i].name === name) return { env: e.env, local: R.exports[i].local };
+    for (i = 0; i < R.reexports.length; i++) if (R.reexports[i].name === name) return resolveExport(depEntry(e, R.reexports[i].spec), R.reexports[i].imported, visiting);
+    for (i = 0; i < R.nsexports.length; i++) if (R.nsexports[i].name === name) {
+      var ln = '*ns:' + name + '*';
+      g.__modDecl(e.env, ln, namespace(depEntry(e, R.nsexports[i].spec)));
+      return { env: e.env, local: ln };
+    }
+    if (name !== 'default') for (i = 0; i < R.stars.length; i++) { var b = resolveExport(depEntry(e, R.stars[i]), name, visiting); if (b) return b; }
+    return null;
+  }
+  function exportNames(e, out, seen) {
+    var R = e.R, i;
+    out = out || []; seen = seen || {};
+    if (seen[e.key]) return out;
+    seen[e.key] = 1;
+    if (!R) { out.push('default'); return out; }
+    R.exports.forEach(function (x) { out.push(x.name); });
+    R.reexports.forEach(function (x) { out.push(x.name); });
+    R.nsexports.forEach(function (x) { out.push(x.name); });
+    R.stars.forEach(function (s) { exportNames(depEntry(e, s), out, seen).forEach(function () { }); });
+    return out;
+  }
+  function namespace(e) {
+    if (e.ns) return e.ns;
+    var ns = Object.create(null), names = exportNames(e).filter(function (n, i, a) { return a.indexOf(n) === i; });
+    e.ns = ns;
+    if (e.R) { var seenStar = {}; names = names.filter(function (n) { return n !== 'default' || e.R.exports.some(function (x) { return x.name === 'default'; }) || e.R.reexports.some(function (x) { return x.name === 'default'; }); }); }
+    names.sort();
+    names.forEach(function (n) {
+      var b = resolveExport(e, n);
+      if (b) Object.defineProperty(ns, n, { enumerable: true, get: function () { return g.__modGet(b.env, b.local); } });
+    });
+    return ns;
+  }
+  function link(e, seen) {
+    if (seen[e.key]) return;
+    seen[e.key] = 1;
+    e.deps.forEach(function (d) { link(modCache[ckey(d.url, d.json)], seen); });
+    if (!e.R) return;
+    e.R.imports.forEach(function (im) {
+      var t = depEntry(e, im.spec);
+      if (im.imported === '*') { g.__modDecl(e.env, im.local, namespace(t)); return; }
+      var b = resolveExport(t, im.imported);
+      if (!b) throw new SyntaxError("The requested module '" + im.spec + "' does not provide an export named '" + im.imported + "'");
+      g.__modAlias(e.env, im.local, b.env, b.local);
+    });
+  }
+  function evaluate(e, stack) {
+    if (e.evalp) return e.evalp;
+    stack = (stack || []).concat([e]);
+    e.evalp = e.deps.reduce(function (p, d) {
+      var de = modCache[ckey(d.url, d.json)];
+      return p.then(function () { return stack.indexOf(de) >= 0 ? undefined : evaluate(de, stack); });
+    }, Promise.resolve()).then(function () { return e.R ? g.__modRun(e.R) : undefined; });
+    return e.evalp;
+  }
+  function instantiate(e) { return loadGraph(e, {}).then(function () { link(e, {}); return evaluate(e); }).then(function () { return namespace(e); }); }
+  g.__dynimport = function (spec, referrer, options) {
+    try {
+      var at = options && (options.with || options.assert), json = !!(at && at.type === 'json');
+      return instantiate(ensure(resolveSpec(String(spec), referrer || docBase()), json));
+    } catch (err) { return Promise.reject(err); }
+  };
+  function uncaught(err) { setTimeout(function () { throw err; }, 0); }
+  /* <script type="module"> (text = the script; url = its src, or '' for an inline script) and <script type="importmap"> */
+  g.__runModule = function (text, src) {
+    var url;
+    try {
+      url = src ? new URL(src, docBase()).href : docBase().split('#')[0] + '#module-' + (++modCount);
+      var e = modCache[ckey(url, false)] || entryFromText(url, text, false);
+      instantiate(e).catch(uncaught);
+    } catch (err) { uncaught(err); }
+  };
+  g.__importMap = function (text) {
+    try {
+      var m = JSON.parse(text), k;
+      for (k in (m.imports || {})) importMap.imports[k] = m.imports[k];
+      for (k in (m.scopes || {})) { var sk = new URL(k, docBase()).href; importMap.scopes[sk] = importMap.scopes[sk] || {}; for (var j in m.scopes[k]) importMap.scopes[sk][j] = m.scopes[k][j]; }
+    } catch (err) { uncaught(err); }
+  };
+
   g.TextEncoder = class TextEncoder {
     get encoding() { return 'utf-8'; }
     encode(s) {

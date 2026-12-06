@@ -1,0 +1,32 @@
+import { log, dump } from './lib.js';
+import def, { counter, inc, add, plus, v1, v2, p, r0, r1, K } from './b.js';
+import * as bns from './b.js';
+import * as re from './re.js';
+import { sum, c2, bdef, bns as bns2 } from './re.js';
+import './cyc1.js';
+import data from './data.json' with { type: 'json' };
+import { tla } from './tla.js';
+import Anon from './anon.js';
+import E from './expr.js';
+import F from './fn.js';
+log('main:start');
+log(def() + ' ' + add(1, 2) + ' ' + plus(2, 3) + ' ' + sum(3, 4) + ' ' + v1 + v2 + p + r0 + r1 + K.n());
+log(counter + ',' + c2);
+inc();
+log(counter + ',' + c2 + ',' + bns.counter + ',' + re.counter);
+log(Object.keys(re).join(','));
+log(Object.keys(bns).join(','));
+log((bns2 === bns) + ',' + (re.bns === bns) + ',' + (bdef === def));
+log(typeof this + ',' + typeof globalThis.counter + ',' + typeof v1);
+log(data.name + data.list.length);
+log('tla=' + tla);
+log(Anon.who() + ' ' + E + ' ' + await F());
+const m1 = await import('./b.js');
+log('same ns:' + (m1 === bns) + ' ' + (await import('./lib.js')).dump().length);
+try { await import('./nope.js'); } catch (e) { log('missing:' + (e instanceof Error)); }
+try { await import('./badexport.js'); } catch (e) { log('bad:' + e.name); }
+const dyn = await Promise.all([import('./expr.js'), import('./expr.js')]);
+log('dyn:' + dyn[0].default + (dyn[0] === dyn[1]));
+log(typeof import.meta.url + ',' + import.meta.url.slice(-7));
+const out = dump();
+console.log(out);

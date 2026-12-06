@@ -59,6 +59,16 @@ console.log('main script end');
             if p=="/form.html":return self.send(200,b"""<html><head><title>form</title></head><body>
 <form action="/echo" method="get"><input name=q id=q placeholder="search"><input type=checkbox name=c value=yes checked><select name=s><option value=a>A</option><option value=b selected>B</option></select><input type=submit value=Go name=go></form>
 <form action="/echo" method="post"><textarea name=t>hi</textarea><input name=u value="x y"><button>Post</button></form></body></html>""")
+            if p.startswith("/mods/"):
+                import os
+                fp=os.path.join(os.path.dirname(os.path.abspath(__file__)),"mods",os.path.basename(p))
+                if not os.path.isfile(fp):return self.send(404,b"not found","text/plain")
+                ct="application/json" if fp.endswith(".json") else "text/javascript"
+                return self.send(200,open(fp,"rb").read(),ct)
+            if p=="/i1.html":return self.send(200,open("/tmp/m/i1.html","rb").read())
+            if p=="/mods-map.html":return self.send(200,b'<html><body><script type="importmap">{"imports":{"x":"/mods/b.js","m/":"/mods/"},"scopes":{}}</script><script type="module">import {add} from "x"; import {v1} from "m/b.js"; import * as n from "m/expr.js"; console.log("map " + add(2,3) + " " + v1 + " " + n.default);</script></body></html>')
+            if p=="/mods-dyn.html":return self.send(200,b'<html><body><script>import("/mods/expr.js").then(function(m){console.log("dyn-classic " + m.default);}); import("bare").catch(function(e){console.log("bare " + e.name);});</script><script type="module">const m = await import("/mods/data.json", {with:{type:"json"}}).catch(function(e){return {default:{name:"nojson"}};}); console.log("inline-tla " + m.default.name + " " + (typeof import.meta.url) + " " + (this === undefined));</script></body></html>')
+            if p=="/mods.html":return self.send(200,b'<html><head><title>mods start</title></head><body><script type="module" src="/mods/main.js"></script></body></html>')
             if p=="/bytes":return self.send(200,bytes(range(256)),"application/octet-stream")
             if p=="/bin.html":return self.send(200,b"""<html><head><title>bin start</title></head><body><script>
 var out=[];

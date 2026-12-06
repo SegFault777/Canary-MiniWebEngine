@@ -12,7 +12,7 @@
 
 A small, zero-dependency HTML5 + CSS3 rendering engine written in C99.
 
-**Current version: v0.15-a** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
+**Current version: v0.15-b** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
 `var()`, `calc()`, gradients, rounded corners, shadows) **plus a JavaScript subset**: an ECMAScript
 interpreter with a garbage-collected heap, regular expressions, and DOM bindings (queries, mutation,
 events, timers).
@@ -61,6 +61,11 @@ under the SIL Open Font License 1.1 - see [NOTICE.md](NOTICE.md) and [fonts/READ
 Latin-only binary (about 0.3 MB; about 3.2 MB with Chinese and Korean).
 
 ![CJK test page](docs/cjk.png)
+
+## v0.15 (work in progress)
+
+- **Real `ArrayBuffer`, typed arrays and `DataView`** (`src/mwe_js_typed.h`): Int8/Uint8/Uint8Clamped/Int16/Uint16/Int32/Uint32/Float32/Float64 are views on shared bytes with the specified conversions; `Response`, `Blob`, `fetch()` bodies, `XMLHttpRequest` (`arraybuffer`, `blob`) and `TextEncoder`/`TextDecoder` carry raw bytes. Buffers are limited to a quarter of the JavaScript heap. No `BigInt64Array`.
+- **ES modules** (`src/mwe_js_module.h`, the loader in `src/mwe_js_prelude.js`): `<script type="module">` (inline and `src`), `import` / `export` in all forms (named, default, `* as`, re-exports, `export *`, `export * as ns`, destructured exports), live bindings, cyclic imports (function declarations exist from link time), top-level `await`, dynamic `import()` (also from classic scripts, with `{ with: { type: 'json' } }`), `import.meta.url`, JSON modules, `<script type="importmap">` (imports, prefix keys, scopes), a module cache keyed by URL, namespace objects with sorted keys. `tests/net/mods/` runs the same files in Node: the output is identical byte for byte. Limits: modules run after the classic scripts and `DOMContentLoaded` does not wait for them; module code is not strict; no `import defer`/source phase imports, no `export` of `await`-pending cycles with full spec ordering (a module in a cycle is skipped, not awaited); the module MIME type is not checked.
 
 ## What is new in v0.14.1 - CI is green on Linux, macOS and Windows
 
