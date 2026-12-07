@@ -1170,6 +1170,9 @@ static int mi_webp_dims(const mu8 *d, int n, int *w, int *h) {
     return *w > 0 && *h > 0 && *w <= MI_MAXDIM && *h <= MI_MAXDIM;
 }
 static int mi_webp(const mu8 *d, int n, unsigned *out, int W, int H);
+#ifndef MWE_NO_AVIF
+#include "mwe_avif.h"      /* v0.15-f: AVIF container + AV1 sequence header (the pixel decoder is stage 2) */
+#endif
 static int mi_probe(const mu8 *d, int n, int *w, int *h) {
     int dummy, dd, ct, il, prog;
     if (n >= 8 && d[0] == 137 && d[1] == 'P') return mi_png_hdr(d, n, w, h, &dd, &ct, &il) ? 1 : 0;
@@ -1177,6 +1180,9 @@ static int mi_probe(const mu8 *d, int n, int *w, int *h) {
     if (n >= 6 && d[0] == 'G' && d[1] == 'I' && d[2] == 'F') return mi_gif_hdr(d, n, w, h) ? 3 : 0;
     if (n >= 2 && d[0] == 'B' && d[1] == 'M') return mi_bmp_hdr(d, n, w, h) ? 4 : 0;
     if (n >= 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F') return mi_webp_dims(d, n, w, h) ? 5 : 0;
+#ifndef MWE_NO_AVIF
+    if (n >= 16 && d[4] == 'f' && d[5] == 't' && d[6] == 'y' && d[7] == 'p') return mi_avif_info(d, n, w, h) ? 6 : 0;
+#endif
     (void)dummy;
     return 0;
 }
@@ -1319,6 +1325,9 @@ static int mi_decode(int fmt, const mu8 *d, int n, unsigned *out, int w, int h) 
     case 3: r = mi_gif(d, n, out, w, h); break;
     case 4: r = mi_bmp(d, n, out, w, h); break;
     case 5: r = mi_webp(d, n, out, w, h); break;
+#ifndef MWE_NO_AVIF
+    case 6: r = mi_avif(d, n, out, w, h); break;
+#endif
     }
     if (mi_scr) { MI_FREE(mi_scr); mi_scr = 0; }
     return r;

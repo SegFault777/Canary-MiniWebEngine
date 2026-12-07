@@ -42,3 +42,14 @@ as a font, you must follow the OFL (including any Reserved Font Names).
 `fonts/OFL-NotoSansCJK.txt` uses the standard OFL 1.1 body with the copyright line embedded in the font
 (name table). Compare it with the `OFL.txt` shipped by the upstream project if you need the
 authoritative copy.
+
+## AV1 / AVIF (Alliance for Open Media)
+
+- `src/mwe_avif.h` (AVIF container and AV1 sequence header) and the generated `src/mwe_av1tab.h` (every constant table of the AV1 bitstream
+  specification: default CDFs, scan orders, quantizer lookups and matrices, filter kernels) are written from the **AV1 Bitstream & Decoding
+  Process Specification** of the Alliance for Open Media, https://github.com/AOMediaCodec/av1-spec (sources in Markdown). The specification
+  is provided "AS IS" by the Alliance for Open Media; `tools/gen_av1tab.py` reads its Markdown sources and writes the tables.
+- Implementations of the specification are covered by the **AOMedia Patent License 1.0**, which has to be reproduced with every
+  implementation: the complete text is in `docs/AOM-PATENT-LICENSE-1.0.md` (copied unchanged from the specification repository). Anyone who
+  distributes MiniWebEngine with AVIF support keeps that file with it, or builds with `-DMWE_NO_AVIF` to leave the AVIF code out.
+- The engine prints this notice at run time too (`mwe --licenses`).

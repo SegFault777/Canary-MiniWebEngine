@@ -112,6 +112,11 @@ jobs:
         run: |
           sh tools/ci_run.sh bash tests/net/run.sh
 
+      - name: AVIF container tests (committed samples, damaged and truncated files under ASan/UBSan)
+        if: runner.os != 'Windows'
+        run: |
+          sh tests/avif/run.sh
+
       - name: Layout tests (z-index, transform, sticky, svg) and the no-libc guarantee
         run: |
           sh tools/ci_run.sh sh tests/layout/run.sh
