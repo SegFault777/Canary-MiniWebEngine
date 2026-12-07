@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Misbehaving HTTP server for the v0.10 network tests: slow, hanging, trickling, chunked, redirecting, huge.
-import sys,time,io,threading
+import sys,time,io,threading,json
+from urllib.parse import urlparse,parse_qs
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from PIL import Image
 def png(c,w=60,h=30):
@@ -15,7 +16,39 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code);self.send_header("Content-Type",ct);self.send_header("Content-Length",str(len(body)))
         for k,v in extra:self.send_header(k,v)
         self.send_header("Connection","close");self.end_headers();self.wfile.write(body)
+    # ---- CORS test routes (v0.15): /cors/data, /cors/setcookie, /cors/count; query: acao=*|echo|<origin> acac=1 expose=<h> pm=<methods> ph=<headers> pma=<s> ps=<status>
+    PRE=[0]
+    def cors(self):
+        u=urlparse(self.path);q=parse_qs(u.query);p=u.path
+        if not p.startswith("/cors/"):return False
+        o=self.headers.get("Origin");h=[]
+        a=q.get("acao",[None])[0]
+        if a=="echo":
+            if o:h.append(("Access-Control-Allow-Origin",o))
+        elif a:h.append(("Access-Control-Allow-Origin",a))
+        if "acac" in q:h.append(("Access-Control-Allow-Credentials","true"))
+        if "expose" in q:h.append(("Access-Control-Expose-Headers",q["expose"][0]))
+        if self.command=="OPTIONS":
+            H.PRE[0]+=1
+            if "pm" in q:h.append(("Access-Control-Allow-Methods",q["pm"][0]))
+            if "ph" in q:h.append(("Access-Control-Allow-Headers",q["ph"][0]))
+            if "pma" in q:h.append(("Access-Control-Max-Age",q["pma"][0]))
+            self.send(int(q.get("ps",["204"])[0]),b"","text/plain",h);return True
+        n=int(self.headers.get("Content-Length","0"));raw=self.rfile.read(n) if n else b""
+        if p=="/cors/count":self.send(200,str(H.PRE[0]).encode(),"text/plain",h);return True
+        if p=="/cors/setcookie":
+            h.append(("Set-Cookie",q.get("n",["cw"])[0]+"=1; Path=/; SameSite=None"));self.send(200,b"{}","application/json",h);return True
+        d={"method":self.command,"origin":o,"cookie":self.headers.get("Cookie",""),"body":raw.decode("latin-1")}
+        h+=[("X-Foo","foo"),("X-Bar","bar")]
+        self.send(200,json.dumps(d).encode(),"application/json",h);return True
+    def do_OPTIONS(self):
+        if not self.cors():self.send(404,b"no","text/plain")
+    def do_PUT(self):
+        if not self.cors():self.send(404,b"no","text/plain")
+    def do_DELETE(self):
+        if not self.cors():self.send(404,b"no","text/plain")
     def do_GET(self):
+        if self.cors():return
         p=self.path.split("?")[0]
         try:
             if p=="/index.html":return self.send(200,PAGE)
@@ -59,6 +92,11 @@ console.log('main script end');
             if p=="/form.html":return self.send(200,b"""<html><head><title>form</title></head><body>
 <form action="/echo" method="get"><input name=q id=q placeholder="search"><input type=checkbox name=c value=yes checked><select name=s><option value=a>A</option><option value=b selected>B</option></select><input type=submit value=Go name=go></form>
 <form action="/echo" method="post"><textarea name=t>hi</textarea><input name=u value="x y"><button>Post</button></form></body></html>""")
+            if p.startswith("/corspg/"):
+                import os
+                fp=os.path.join(os.path.dirname(os.path.abspath(__file__)),"cors",os.path.basename(p))
+                if not os.path.isfile(fp):return self.send(404,b"not found","text/plain")
+                return self.send(200,open(fp,"rb").read())
             if p.startswith("/idb/"):
                 import os
                 fp=os.path.join(os.path.dirname(os.path.abspath(__file__)),"idb",os.path.basename(p))
@@ -112,6 +150,7 @@ fetch('/ck').then(function(r){return r.text()}).then(function(t){console.log('fe
             self.send(404,b"nope")
         except (BrokenPipeError,ConnectionResetError):pass
     def do_POST(self):
+        if self.path.startswith("/cors/"):return self.cors()
         n=int(self.headers.get("Content-Length","0"));raw=self.rfile.read(n)
         if self.path.partition("?")[0]=="/bin-echo":return self.send(200,raw,"application/octet-stream")
         b=raw.decode()

@@ -114,6 +114,12 @@ static int net_fetches(void){   /* requests a script is waiting for */
  for(i=0;i<NQ;i++)if(qs[i].used)for(k=0;k<qs[i].nw;k++)if(qs[i].w[k].kind==K_FETCH)n++;
  return n;}
 
+/* The script layer (prelude) passes "x-mwe-nocookie: 1" with fetch/XHR requests that must not use cookies (credentials mode omit, or
+ * same-origin for a cross-origin URL): no Cookie header is sent and Set-Cookie is ignored. Headers named x-mwe-* never go on the wire. */
+static int xh_has(const char*xh,const char*name){
+ while(*xh){if(has(xh,name))return 1;while(*xh&&*xh!='\n')xh++;if(*xh)xh++;}
+ return 0;}
+
 /* ---- starting a request: URL -> host/port, HSTS, mixed content, request text, socket ---- */
 static int rq_build(Rq*r,int si){
  char*q=rqt[si];int i;const char*s;
@@ -129,12 +135,12 @@ static int rq_build(Rq*r,int si){
  ba("\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
  {char ck[4096],ph_[128],pp_[8];int hs_,cross=0;
   if(r->w[0].kind!=K_PAGE&&cur[0]){urlparts(cur,ph_,sizeof ph_,pp_,sizeof pp_,&hs_);cross=!samesite(ph_,r->host);}
-  if(cookie_header(r->url,ck,sizeof ck,cross,0)){ba("Cookie: ");ba(ck);ba("\r\n");}}
+  if(!xh_has(r->xh,"x-mwe-nocookie:")&&cookie_header(r->url,ck,sizeof ck,cross,0)){ba("Cookie: ");ba(ck);ba("\r\n");}}
  s=r->xh;
  while(*s){   /* extra request headers from a script, one "name: value" per line (never Host/Content-Length/Connection) */
   const char*e=s;
   while(*e&&*e!='\n')e++;
-  if(e>s&&!has(s,"host:")&&!has(s,"content-length:")&&!has(s,"connection:")&&!has(s,"accept-encoding:")){bn(s,(int)(e-s));ba("\r\n");}
+  if(e>s&&!has(s,"host:")&&!has(s,"content-length:")&&!has(s,"connection:")&&!has(s,"accept-encoding:")&&!has(s,"x-mwe-")){bn(s,(int)(e-s));ba("\r\n");}
   s=*e?e+1:e;}
  if(r->pbl>0){ba("Content-Length: ");ba_int(r->pbl);ba("\r\n");}
  ba("\r\n");
@@ -206,7 +212,7 @@ static int rq_headers(Rq*r){
  if(r->tls&&hdr(b,hl,"strict-transport-security:",tc,sizeof tc))hsts_note(r->host,tc);
  {int cross=0;char ph_[128],pp_[8];int hs_;
   if(kind!=K_PAGE&&cur[0]){urlparts(cur,ph_,sizeof ph_,pp_,sizeof pp_,&hs_);cross=!samesite(ph_,r->host);}
-  cookies_from_headers(b,hl,r->url,cross);}
+  if(!xh_has(r->xh,"x-mwe-nocookie:"))cookies_from_headers(b,hl,r->url,cross);}
  if(st>=300&&st<400&&hdr(b,hl,"location:",loc,sizeof loc)&&loc[0]){
   if(++r->redir>MAXREDIR){rq_fail(r,"Too many redirects","The server redirected too many times.");return -1;}
   if(st==301||st==302||st==303){cpy(r->m,sizeof r->m,"GET");r->pbl=0;}   /* these redirects turn a POST into a GET */

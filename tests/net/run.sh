@@ -8,8 +8,9 @@ PORT=${PORT:-18081}; D=$(mktemp -d); pass=0; fail=0
 command -v timeout >/dev/null 2>&1 || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS has no timeout(1)
 cc -std=gnu11 -O1 -DMB_FAST_TIMEOUTS -DMWE_LIB mwe.c browser/minibrowser.c browser/mb_tls.c browser/mb_shot.c -lpthread -o "$D/mb" || exit 1
 python3 tests/net/server.py "$PORT" >/dev/null 2>&1 & SP=$!
-trap 'kill $SP 2>/dev/null; rm -rf "$D"' EXIT
-for _ in 1 2 3 4 5 6 7 8 9 10; do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && break; sleep 0.3; done
+python3 tests/net/server.py "$((PORT+1))" >/dev/null 2>&1 & SP2=$!   # a second origin for the CORS tests
+trap 'kill $SP $SP2 2>/dev/null; rm -rf "$D"' EXIT
+for _ in 1 2 3 4 5 6 7 8 9 10; do (exec 3<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/$((PORT+1))) 2>/dev/null && break; sleep 0.3; done
 U=http://127.0.0.1:$PORT
 t() { # t <label> <expected-substring-in-output> <args...>
   local label=$1 want=$2; shift 2
@@ -226,4 +227,36 @@ chk "data persists across processes" "idb2 v1 items=pen=30,ink2=60"
 chk "out-of-line key value persists" 'idb2 cfg={"a":[1,2]}'
 chk "key generator persists" "idb2 nextid=5"
 chk "deleteDatabase" "idb2 afterdelete v1 stores=0"
+# CORS and credentials (v0.15): Origin header, preflight, Allow-Origin/-Credentials, exposed headers, opaque no-cors, cookies per credentials mode
+CO=$(timeout 120 "$D/mb" $U/corspg/cors1.html $D/o.bmp 400 300 --wait 7000 2>&1)
+cchk() { printf '%s' "$CO" | grep -qF -- "cors $2" && { pass=$((pass+1)); echo "PASS  cors: $1"; } || { fail=$((fail+1)); echo "FAIL  cors: $1 (wanted: cors $2)"; printf '%s\n' "$CO" | grep -a "cors " | head -40; }; }
+cchk "cross-origin without Allow-Origin is blocked" "noacao ERR TypeError"
+cchk "Allow-Origin: * lets the response through" "star 200"
+cchk "response type is cors; only safelisted + exposed headers are visible" "echo cors foo null application/json"
+cchk "Allow-Origin for another origin is blocked" "wrongorigin ERR TypeError"
+cchk "wildcard Allow-Origin with credentials is blocked" "cred-star ERR TypeError"
+cchk "credentials without Allow-Credentials is blocked" "cred-noacac ERR TypeError"
+cchk "credentials with matching origin and Allow-Credentials" "cred-ok 200"
+cchk "the Origin header is sent" "origin-header http://127.0.0.1:$PORT"
+cchk "preflight for PUT with a custom header" "pre-ok PUT"
+cchk "preflight result is cached (Access-Control-Max-Age)" "pre-cached 200"
+cchk "preflight: header not allowed" "pre-nohdr ERR TypeError"
+cchk "preflight: method not allowed" "pre-nometh ERR TypeError"
+cchk "preflight for JSON content type" "pre-json 200"
+cchk "preflight with a non-2xx status fails" "pre-status ERR TypeError"
+cchk "only 5 preflights were sent (one was cached)" "count 5"
+cchk "no-cors gives an opaque response" "nocors opaque 0"
+cchk "no-cors refuses non-simple methods" "nocors-put ERR TypeError"
+cchk "mode same-origin refuses cross-origin URLs" "same-origin-mode ERR TypeError"
+cchk "XHR: cross-origin without Allow-Origin fails" "xhr-nocors error"
+cchk "XHR: Allow-Origin * works" "xhr-star load 200 GET"
+cchk "XHR withCredentials with Allow-Credentials" "xhr-cred load 200 GET"
+cchk "XHR withCredentials with wildcard fails" "xhr-cred-bad error"
+cchk "same-origin fetch is untouched" "same 200 basic"
+cchk "credentials include sends cookies (and omit ignored Set-Cookie)" "ck-include cw=1"
+cchk "default credentials send no cookie to another origin" "ck-default []"
+cchk "credentials omit sends no cookie" "ck-omit []"
+cchk "same-origin default sends the cookie" "ck-same-default [cw=1]"
+cchk "same-origin with omit sends none" "ck-same-omit []"
+cchk "XHR withCredentials sends the cookie" "ck-xhr cw=1"
 echo "net tests: $pass passed, $fail failed"; [ $fail -eq 0 ]

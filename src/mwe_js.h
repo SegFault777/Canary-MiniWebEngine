@@ -1,5 +1,5 @@
 /* ===================================================================================
- * MiniWebEngine JavaScript subset (v0.15-d)
+ * MiniWebEngine JavaScript subset (v0.15-e)
  * Tree-walking interpreter, mark/sweep heap (collected between events), DOM bindings.
  * No libc, no malloc, no libm. Strings are UTF-8; length/index/slice count code points.
  * ================================================================================== */
@@ -3517,6 +3517,12 @@ static JV jlocpart(const char*which){
  if(i+1<n&&u[i]=='/'&&u[i+1]=='/'){a=i+2;i=a;while(i<n&&u[i]!='/'&&u[i]!='?'&&u[i]!='#')i++;}
  else a=i=n<i?n:i;
  if(which[0]=='h'&&which[1]=='o')return jsv(u+a,i-a);
+ if((which[0]=='h'&&which[1]=='n')||(which[0]=='p'&&which[1]=='o')){   /* hostname / port: split the authority at its last colon (not inside [ipv6]) */
+  int c=i,at=a;while(c>a&&u[c-1]!=':'&&u[c-1]!=']')c--;
+  for(at=a;at<i;at++)if(u[at]=='@')a=at+1;   /* skip user:password@ */
+  if(c>a&&u[c-1]==':'){if(which[0]=='h')return jsv(u+a,c-1-a);return jsv(u+c,i-c);}
+  if(which[0]=='h'){return jsv(u+a,i-a);}
+  return jcv("");}
  if(which[0]=='o'){int pe=a;{int q=0;while(q<n&&u[q]!=':')q++;return jsv(u,q+1<n?(i):0);}(void)pe;}
  if(which[0]=='p'&&which[1]=='a'){int e=i;while(e<n&&u[e]!='?'&&u[e]!='#')e++;return jsv(u+i,e-i);}
  if(which[0]=='s'){int e=i;while(e<n&&u[e]!='?'&&u[e]!='#')e++;if(e<n&&u[e]=='?'){int f=e;while(f<n&&u[f]!='#')f++;return jsv(u+e,f-e);}return jcv("");}
@@ -3584,7 +3590,9 @@ static int jdomget(JOb*o,JStr*k,JV*out){
  if(o->k==OK_DOC&&o->fl==1){
   if(KY("href")){*out=jlocpart("href");return 1;}
   if(KY("protocol")){*out=jlocpart("pr");return 1;}
-  if(KY("host")||KY("hostname")){*out=jlocpart("ho");return 1;}
+  if(KY("host")){*out=jlocpart("ho");return 1;}
+  if(KY("hostname")){*out=jlocpart("hn");return 1;}
+  if(KY("port")){*out=jlocpart("po");return 1;}
   if(KY("origin")){*out=jlocpart("o");return 1;}
   if(KY("pathname")){*out=jlocpart("pa");return 1;}
   if(KY("search")){*out=jlocpart("s");return 1;}

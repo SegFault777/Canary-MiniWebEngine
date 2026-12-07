@@ -557,7 +557,7 @@
     static error() { var r = new Response('', { status: 0 }); r.type = 'error'; return r; }
   }
   g.Response = Response;
-  g.Request = class Request { constructor(i, init) { init = init || {}; if (i instanceof g.Request) { init = Object.assign({ method: i.method, headers: i.headers, body: i.body }, init); i = i.url; } this.url = String(i); this.method = (init.method || 'GET').toUpperCase(); this.headers = new Headers(init.headers); this.body = init.body === undefined ? null : init.body; this.signal = init.signal || null; this.credentials = init.credentials || 'same-origin'; this.mode = init.mode || 'cors'; } clone() { return new g.Request(this); } };
+  g.Request = class Request { constructor(i, init) { init = init || {}; if (i instanceof g.Request) { init = Object.assign({ method: i.method, headers: i.headers, body: i.body, credentials: i.credentials, mode: i.mode, signal: i.signal }, init); i = i.url; } this.url = String(i); this.method = (init.method || 'GET').toUpperCase(); this.headers = new Headers(init.headers); this.body = init.body === undefined ? null : init.body; this.signal = init.signal || null; this.credentials = init.credentials || 'same-origin'; this.mode = init.mode || 'cors'; } clone() { return new g.Request(this); } };
   /* Starts a request and calls cb(result) later (result: { status, body, headers, url, error }; status 0 = network failure).
    * Returns an id for g.__fetchAbort, or 0. With an asynchronous host (MiniBrowser) the page keeps running meanwhile. */
   function doFetch(method, url, body, headers, cb) {
@@ -577,20 +577,112 @@
     String(r.headers || '').split('\n').forEach(function (l) { var i = l.indexOf(':'); if (i > 0) into[l.slice(0, i).trim().toLowerCase()] = l.slice(i + 1).trim(); });
     if (r.contentType && !into['content-type']) into['content-type'] = r.contentType;
   }
+  /* ---- CORS (v0.15): the script layer decides, the host only moves bytes. Same-origin requests go straight through; for a cross-origin
+   * URL the Origin header is sent, a preflight (OPTIONS) is made for non-simple requests, and the response is checked against
+   * Access-Control-Allow-Origin / -Credentials; only safelisted and exposed response headers stay visible. credentials decides
+   * about cookies ("x-mwe-nocookie" tells the host). Redirects are followed by the host and only the final response is checked. ---- */
+  var SAFE_REQ = ['accept', 'accept-language', 'content-language', 'content-type'];
+  var SAFE_RES = ['cache-control', 'content-language', 'content-length', 'content-type', 'expires', 'last-modified', 'pragma'];
+  var preCache = {};
+  function docOrigin() { try { return String(g.location.origin); } catch (e) { return 'null'; } }
+  function isSimple(method, names, hdr) {
+    if (['GET', 'HEAD', 'POST'].indexOf(method) < 0) return false;
+    for (var i = 0; i < names.length; i++) {
+      if (SAFE_REQ.indexOf(names[i]) < 0) return false;
+      if (names[i] === 'content-type') { var t = String(hdr[names[i]]).split(';')[0].trim().toLowerCase(); if (t !== 'application/x-www-form-urlencoded' && t !== 'multipart/form-data' && t !== 'text/plain') return false; }
+    }
+    return true;
+  }
+  function listOf(v) { return String(v || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(function (x) { return x; }); }
+  function corsFetch(o, cb) {
+    var method = String(o.method || 'GET').toUpperCase(), cred = o.credentials || 'same-origin', mode = o.mode || 'cors';
+    var me = docOrigin(), u = null, handle = { id: 0, dead: false, abort: function () { this.dead = true; if (this.id) g.__fetchAbort(this.id); this.id = 0; } };
+    try { u = new URL(String(o.url), String(g.location.href)); } catch (e) { }
+    var same = !u || (u.protocol === 'file:' && g.location.protocol === 'file:') || (me !== 'null' && u.origin === me);
+    var hdr = {}, names = [];
+    for (var e of new Headers(o.headers).entries()) { var n = e[0].toLowerCase(); if (n === 'origin' || n.indexOf('x-mwe-') === 0) continue; hdr[n] = e[1]; names.push(n); }
+    var sendCk = cred === 'include' || (cred === 'same-origin' && same);
+    function go(m, extra, body, ck, done) {
+      var h = {}, k;
+      for (k in extra) h[k] = extra[k];
+      if (!ck) h['x-mwe-nocookie'] = '1';
+      handle.id = doFetch(m, o.url, body, h, function (r) { handle.id = 0; if (!handle.dead) done(r); });
+    }
+    function fail(msg) { setTimeout(function () { if (!handle.dead) cb({ status: 0, error: msg }); }, 0); return handle; }
+    if (same) {
+      var h0 = {}; for (var k0 in hdr) h0[k0] = hdr[k0];
+      if (u && u.protocol !== 'file:' && method !== 'GET' && method !== 'HEAD') h0['origin'] = me;
+      go(method, h0, o.body, sendCk, cb);
+      return handle;
+    }
+    if (mode === 'same-origin') return fail('CORS: cross-origin request blocked (mode is same-origin)');
+    var simple = isSimple(method, names, hdr);
+    if (mode === 'no-cors') {
+      if (!simple) return fail('CORS: no-cors mode only allows simple requests');
+      var h1 = {}; for (var k1 in hdr) h1[k1] = hdr[k1]; h1['origin'] = me;
+      go(method, h1, o.body, sendCk, function (r) { cb(r && r.status ? { status: 200, opaque: true, body: '', headers: '', url: '' } : r); });
+      return handle;
+    }
+    /* mode cors */
+    function originOk(hm) {
+      var a = hm['access-control-allow-origin'];
+      if (a === undefined) return 'the response has no Access-Control-Allow-Origin header';
+      if (a === '*') { if (sendCk) return "Access-Control-Allow-Origin is '*' but credentials are included"; }
+      else if (a !== me) return "Access-Control-Allow-Origin is '" + a + "', not '" + me + "'";
+      if (sendCk && hm['access-control-allow-credentials'] !== 'true') return 'Access-Control-Allow-Credentials is not true';
+      return '';
+    }
+    function actual() {
+      var h2 = {}; for (var k2 in hdr) h2[k2] = hdr[k2]; h2['origin'] = me;
+      go(method, h2, o.body, sendCk, function (r) {
+        if (!r || r.status === 0) { cb(r); return; }
+        var hm = {}; parseHeaders(r, hm);
+        var why = originOk(hm);
+        if (why) { cb({ status: 0, error: 'CORS: ' + why }); return; }
+        var show = SAFE_RES.concat(listOf(hm['access-control-expose-headers'])), star = hm['access-control-expose-headers'] === '*' && !sendCk, keep = [];
+        String(r.headers || '').split('\n').forEach(function (l) { var i = l.indexOf(':'); if (i > 0 && (star || show.indexOf(l.slice(0, i).trim().toLowerCase()) >= 0)) keep.push(l); });
+        var r2 = {}; for (var k3 in r) r2[k3] = r[k3]; r2.headers = keep.join('\n'); cb(r2);
+      });
+    }
+    if (simple) { actual(); return handle; }
+    var custom = names.filter(function (n) { return SAFE_REQ.indexOf(n) < 0 || n === 'content-type' && !isSimple('POST', ['content-type'], hdr); }).sort();
+    var key = me + ' ' + String(o.url) + ' ' + method + ' ' + custom.join(',') + ' ' + sendCk, hit = preCache[key];
+    if (hit && hit > Date.now()) { actual(); return handle; }
+    var ph = { 'origin': me, 'access-control-request-method': method };
+    if (custom.length) ph['access-control-request-headers'] = custom.join(',');
+    go('OPTIONS', ph, null, false, function (r) {
+      if (!r || r.status === 0) { cb(r); return; }
+      var hm = {}; parseHeaders(r, hm);
+      if (r.status < 200 || r.status > 299) { cb({ status: 0, error: 'CORS: the preflight response status is ' + r.status }); return; }
+      var why = originOk(hm);
+      if (why) { cb({ status: 0, error: 'CORS preflight: ' + why }); return; }
+      var ms = listOf(hm['access-control-allow-methods']), wild = !sendCk;
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'POST' && ms.indexOf(method.toLowerCase()) < 0 && !(wild && ms.indexOf('*') >= 0)) { cb({ status: 0, error: 'CORS preflight: method ' + method + ' is not allowed' }); return; }
+      var hs = listOf(hm['access-control-allow-headers']);
+      for (var i = 0; i < custom.length; i++) if (hs.indexOf(custom[i]) < 0 && !(wild && hs.indexOf('*') >= 0 && custom[i] !== 'authorization')) { cb({ status: 0, error: 'CORS preflight: header ' + custom[i] + ' is not allowed' }); return; }
+      var age = parseInt(hm['access-control-max-age'], 10);
+      preCache[key] = Date.now() + 1000 * Math.min(isNaN(age) ? 5 : age, 600);
+      actual();
+    });
+    return handle;
+  }
   g.fetch = function (input, init) {
     return new Promise(function (resolve, reject) {
       var req = input instanceof g.Request ? input : new g.Request(input, init), sig = (init && init.signal) || req.signal;
       if (sig && sig.aborted) { reject(sig.reason); return; }
-      var id = 0, done = false, onabort = null;
-      id = doFetch(req.method, req.url, req.body, req.headers, function (r) {
+      var hd = null, done = false, onabort = null;
+      hd = corsFetch({ method: req.method, url: req.url, body: req.body, headers: req.headers, credentials: req.credentials, mode: req.mode }, function (r) {
         if (done) return; done = true;
         if (sig && onabort) sig.removeEventListener('abort', onabort);
         if (!r || r.status === 0) { reject(new TypeError('Failed to fetch: ' + ((r && r.error) || 'network error'))); return; }
+        if (r.opaque) { var o = new Response('', { status: 0 }); o.type = 'opaque'; resolve(o); return; }
         var h = {}; parseHeaders(r, h);
-        resolve(new Response(r.body, { status: r.status, statusText: r.statusText || '', headers: h, url: r.url || req.url }));
+        var rs = new Response(r.body, { status: r.status, statusText: r.statusText || '', headers: h, url: r.url || req.url });
+        try { var ru = new URL(rs.url, String(g.location.href)); if (ru.protocol !== 'file:' && ru.origin !== docOrigin()) rs.type = 'cors'; } catch (e) { }
+        resolve(rs);
       });
       if (sig && !done) {
-        onabort = function () { if (done) return; done = true; if (id) g.__fetchAbort(id); reject(sig.reason); };
+        onabort = function () { if (done) return; done = true; if (hd) hd.abort(); reject(sig.reason); };
         sig.addEventListener('abort', onabort);
       }
     });
@@ -606,14 +698,14 @@
     removeEventListener(t, f) { this._ev[t] = (this._ev[t] || []).filter(function (x) { return x !== f; }); }
     _fire(t) { var e = { type: t, target: this, loaded: this.responseText.length, total: this.responseText.length, lengthComputable: true }, h = this['on' + t]; if (typeof h === 'function') h.call(this, e); for (var f of (this._ev[t] || []).slice()) f.call(this, e); }
     abort() {
-      if (this._id) g.__fetchAbort(this._id); this._id = 0; if (this._tm) clearTimeout(this._tm);
+      if (this._id) this._id.abort(); this._id = 0; if (this._tm) clearTimeout(this._tm);
       var was = this.readyState > 1 && this.readyState < 4 || this._sent && this.readyState < 4; this._aborted = true; this._sent = false;
       if (was) { this.readyState = 4; this._fire('readystatechange'); this._fire('abort'); this._fire('loadend'); }
       this.readyState = 0;
     }
     send(body) {
       var self = this; this._aborted = false; this._sent = true; this._fire('loadstart');
-      this._id = doFetch(this._m, this._u, body, this._h, function (r) {
+      this._id = corsFetch({ method: this._m, url: this._u, body: body, headers: this._h, credentials: this.withCredentials ? 'include' : 'same-origin', mode: 'cors' }, function (r) {
         if (self._aborted) return; self._sent = false; self._id = 0; if (self._tm) clearTimeout(self._tm);
         if (!r || r.status === 0) { self.readyState = 4; self._fire('readystatechange'); self._fire('error'); self._fire('loadend'); return; }
         parseHeaders(r, self._rh);
@@ -624,7 +716,7 @@
       });
       if (this.timeout > 0) this._tm = setTimeout(function () {
         if (self._aborted || self.readyState === 4) return; self._aborted = true; self._sent = false;
-        if (self._id) g.__fetchAbort(self._id); self._id = 0;
+        if (self._id) self._id.abort(); self._id = 0;
         self.readyState = 4; self._fire('readystatechange'); self._fire('timeout'); self._fire('loadend');
       }, this.timeout);
     }

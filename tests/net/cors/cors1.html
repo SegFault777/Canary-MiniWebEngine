@@ -1,0 +1,41 @@
+<html><head><title>cors1</title></head><body><script>
+var B = "http://127.0.0.1:" + (Number(location.port) + 1), X = B + "/cors/data";
+function say(n, v) { console.log("cors " + n + " " + v); }
+async function t(n, fn) { try { say(n, await fn()); } catch (e) { say(n, "ERR " + e.name); } }
+function xhr(url, wc) { return new Promise(function (res) { var x = new XMLHttpRequest(); x.open("GET", url); x.withCredentials = !!wc; x.onload = function () { res("load " + x.status + " " + JSON.parse(x.responseText).method); }; x.onerror = function () { res("error"); }; x.send(); }); }
+(async function () {
+  await t("noacao", async function () { return (await fetch(X)).status; });
+  await t("star", async function () { return (await fetch(X + "?acao=*")).status; });
+  await t("echo", async function () { var r = await fetch(X + "?acao=echo&expose=X-Foo"); return r.type + " " + r.headers.get("x-foo") + " " + r.headers.get("x-bar") + " " + r.headers.get("content-type"); });
+  await t("wrongorigin", async function () { return (await fetch(X + "?acao=http://other.example")).status; });
+  await t("cred-star", async function () { return (await fetch(X + "?acao=*&acac=1", { credentials: "include" })).status; });
+  await t("cred-noacac", async function () { return (await fetch(X + "?acao=echo", { credentials: "include" })).status; });
+  await t("cred-ok", async function () { return (await fetch(X + "?acao=echo&acac=1", { credentials: "include" })).status; });
+  await t("origin-header", async function () { return (await (await fetch(X + "?acao=*")).json()).origin; });
+  var P = X + "?acao=echo&pm=PUT&ph=x-token&pma=60";
+  await t("pre-ok", async function () { return (await (await fetch(P, { method: "PUT", headers: { "X-Token": "1" } })).json()).method; });
+  await t("pre-cached", async function () { return (await fetch(P, { method: "PUT", headers: { "X-Token": "1" } })).status; });
+  await t("pre-nohdr", async function () { return (await fetch(X + "?acao=echo&pm=PUT", { method: "PUT", headers: { "X-Token": "1" } })).status; });
+  await t("pre-nometh", async function () { return (await fetch(X + "?acao=echo&ph=x-token", { method: "DELETE", headers: { "X-Token": "1" } })).status; });
+  await t("pre-json", async function () { return (await fetch(X + "?acao=echo&ph=content-type", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status; });
+  await t("pre-status", async function () { return (await fetch(X + "?acao=echo&pm=PUT&ps=403", { method: "PUT", body: "x" })).status; });
+  await t("nocors", async function () { var r = await fetch(X, { mode: "no-cors" }); return r.type + " " + r.status; });
+  await t("nocors-put", async function () { return (await fetch(X, { mode: "no-cors", method: "PUT" })).type; });
+  await t("same-origin-mode", async function () { return (await fetch(X + "?acao=*", { mode: "same-origin" })).status; });
+  await t("count", async function () { return await (await fetch(B + "/cors/count?acao=*")).text(); });
+  await t("xhr-nocors", function () { return xhr(X); });
+  await t("xhr-star", function () { return xhr(X + "?acao=*"); });
+  await t("xhr-cred", function () { return xhr(X + "?acao=echo&acac=1", true); });
+  await t("xhr-cred-bad", function () { return xhr(X + "?acao=*&acac=1", true); });
+  await t("same", async function () { var r = await fetch("/cors/data"); return r.status + " " + r.type; });
+  await fetch(B + "/cors/setcookie?n=om&acao=echo", { credentials: "omit" });
+  await fetch(B + "/cors/setcookie?n=cw&acao=echo&acac=1", { credentials: "include" });
+  await t("ck-include", async function () { return (await (await fetch(X + "?acao=echo&acac=1", { credentials: "include" })).json()).cookie; });
+  await t("ck-default", async function () { return "[" + (await (await fetch(X + "?acao=*")).json()).cookie + "]"; });
+  await t("ck-omit", async function () { return "[" + (await (await fetch(X + "?acao=*", { credentials: "omit" })).json()).cookie + "]"; });
+  await t("ck-same-default", async function () { return "[" + (await (await fetch("/cors/data")).json()).cookie + "]"; });
+  await t("ck-same-omit", async function () { return "[" + (await (await fetch("/cors/data", { credentials: "omit" })).json()).cookie + "]"; });
+  await t("ck-xhr", function () { return new Promise(function (res) { var x = new XMLHttpRequest(); x.open("GET", X + "?acao=echo&acac=1"); x.withCredentials = true; x.onload = function () { res(JSON.parse(x.responseText).cookie); }; x.send(); }); });
+  say("done", 1);
+})();
+</script></body></html>
