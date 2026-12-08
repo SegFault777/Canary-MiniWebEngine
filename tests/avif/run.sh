@@ -41,5 +41,37 @@ if [ $bad = 0 ]; then pass=$((pass+1)); echo "ok   damaged and truncated files a
 # not an AVIF: a PNG, random bytes and a bare ftyp box
 head -c 4000 /dev/urandom > /tmp/av_rand.bin; /tmp/avprobe_t /tmp/av_rand.bin >/dev/null 2>/tmp/av_err.txt
 if grep -q "ERROR\|runtime error" /tmp/av_err.txt; then fail=$((fail+1)); echo "FAIL random bytes"; else pass=$((pass+1)); echo "ok   random bytes"; fi
+# AV1 headers: tests/avif/hdr.c must read every sequence / frame header value the independent parser (ffmpeg trace_headers) read, and the tile layout
+$CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w hdr.c -o /tmp/av1hdr_t || { echo "FAIL  build hdr"; exit 1; }
+for exp in obu/*.exp; do
+    name=$(basename "$exp" .exp)
+    out=$(/tmp/av1hdr_t "obu/$name.obu" 2>&1)
+    bad=""
+    while read -r k v; do
+        got=$(printf '%s\n' "$out" | awk -v k="$k" '$1 == k { print $2; exit }')
+        [ "$got" = "$v" ] || bad="$bad $k(want $v got ${got:-none})"
+    done < "$exp"
+    case "$out" in result\ 1*) ;; *) bad="$bad result";; esac
+    if [ -z "$bad" ]; then pass=$((pass+1)); echo "ok   av1 headers: $name"; else fail=$((fail+1)); echo "FAIL av1 headers: $name:$bad"; fi
+done
+# damaged AV1 data: truncations and bit flips of a few vectors
+bad=0
+for f in still420 tiles tiles_nonuniform grain_chroma; do
+    sz=$(wc -c < "obu/$f.obu"); i=0
+    while [ $i -lt "$sz" ] && [ $i -lt 1500 ]; do
+        head -c $i "obu/$f.obu" > /tmp/av_trunc.obu
+        /tmp/av1hdr_t /tmp/av_trunc.obu >/dev/null 2>/tmp/av_err.txt
+        grep -q "ERROR\|runtime error" /tmp/av_err.txt && { bad=$((bad+1)); echo "FAIL damaged obu: $f truncated at $i"; head -3 /tmp/av_err.txt; }
+        python3 - "$f" $i <<'PY'
+import sys
+b=bytearray(open('obu/%s.obu'%sys.argv[1],'rb').read()); i=int(sys.argv[2]) % len(b); b[i]^=0x5a; b[(i*13+1)%len(b)]^=0xff
+open('/tmp/av_flip.obu','wb').write(b)
+PY
+        /tmp/av1hdr_t /tmp/av_flip.obu >/dev/null 2>/tmp/av_err.txt
+        grep -q "ERROR\|runtime error" /tmp/av_err.txt && { bad=$((bad+1)); echo "FAIL damaged obu: $f flipped at $i"; head -3 /tmp/av_err.txt; }
+        i=$((i + 5))
+    done
+done
+if [ $bad = 0 ]; then pass=$((pass+1)); echo "ok   damaged and truncated AV1 data is handled"; else fail=$((fail+1)); fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]

@@ -9,6 +9,8 @@
 #ifndef MWE_AVIF_H
 #define MWE_AVIF_H
 
+#include "mwe_av1.h"
+
 typedef struct {
     int ok;                       /* 1 once the primary item and its sequence header were found */
     int w, h;                     /* coded size of the primary item (ispe; for a grid the output size) */
@@ -25,6 +27,7 @@ typedef struct {
     int grid, grows, gcols;       /* the primary item is a grid of grows x gcols tiles */
     int seq;                      /* a sequence header was found */
     int primary, nitems;          /* item id of the primary item, number of items */
+    int poff, plen;               /* where the primary item's AV1 data lies in the file (one extent), 0 if it is a grid or stored differently */
 } MAvif;
 
 /* ---- helpers ---- */
@@ -45,89 +48,13 @@ static int mav_box(const mu8 *d, int pos, int end, const mu8 **type, int *body, 
     return (int)sz;
 }
 
-/* ---- AV1 sequence header (specification 5.5), bit reader over a byte range ---- */
-typedef struct { const mu8 *d; int n, p, err; } MAbr;
-static unsigned mav_bits(MAbr *b, int cnt) {
-    unsigned v = 0;
-    while (cnt-- > 0) {
-        if ((b->p >> 3) >= b->n) { b->err = 1; return v << (cnt + 1); }
-        v = v << 1 | (unsigned)((b->d[b->p >> 3] >> (7 - (b->p & 7))) & 1);
-        b->p++;
-    }
-    return v;
-}
-static unsigned mav_uvlc(MAbr *b) {
-    int lz = 0; unsigned v;
-    while (!b->err && !mav_bits(b, 1)) { if (++lz >= 32) return 0xffffffffu; }
-    if (lz >= 32) return 0xffffffffu;
-    v = mav_bits(b, lz);
-    return v + (1u << lz) - 1;
-}
-/* sequence_header_obu( ); false if the data is truncated or uses a reserved value */
+/* ---- AV1 sequence header: parsed by av1_seq() in mwe_av1.h, summarised for MAvif ---- */
 static int mav_seqhdr(const mu8 *d, int n, MAvif *o) {
-    MAbr b; int i, reduced, timing = 0, dmodel = 0, idisp, opcnt, bufdelay = 0, wb, hb, idnum, high, twelve, desc;
-    b.d = d; b.n = n; b.p = 0; b.err = 0;
-    o->profile = (int)mav_bits(&b, 3);
-    o->still = (int)mav_bits(&b, 1);
-    reduced = o->reduced = (int)mav_bits(&b, 1);
-    if (o->profile > 2) return 0;
-    if (reduced) mav_bits(&b, 5);                       /* seq_level_idx[0] */
-    else {
-        timing = (int)mav_bits(&b, 1);
-        if (timing) {
-            mav_bits(&b, 32); mav_bits(&b, 32);
-            if (mav_bits(&b, 1)) mav_uvlc(&b);          /* equal_picture_interval: num_ticks_per_picture_minus_1 */
-            dmodel = (int)mav_bits(&b, 1);
-            if (dmodel) { bufdelay = (int)mav_bits(&b, 5) + 1; mav_bits(&b, 32); mav_bits(&b, 5); mav_bits(&b, 5); }
-        }
-        idisp = (int)mav_bits(&b, 1);
-        opcnt = (int)mav_bits(&b, 5) + 1;
-        for (i = 0; i < opcnt && !b.err; i++) {
-            int lvl;
-            mav_bits(&b, 12);                           /* operating_point_idc */
-            lvl = (int)mav_bits(&b, 5);
-            if (lvl > 7) mav_bits(&b, 1);               /* seq_tier */
-            if (dmodel && mav_bits(&b, 1)) { mav_bits(&b, bufdelay); mav_bits(&b, bufdelay); mav_bits(&b, 1); }
-            if (idisp && mav_bits(&b, 1)) mav_bits(&b, 4);
-        }
-    }
-    wb = (int)mav_bits(&b, 4) + 1; hb = (int)mav_bits(&b, 4) + 1;
-    o->max_w = (int)mav_bits(&b, wb) + 1; o->max_h = (int)mav_bits(&b, hb) + 1;
-    idnum = reduced ? 0 : (int)mav_bits(&b, 1);
-    if (idnum) { mav_bits(&b, 4); mav_bits(&b, 3); }
-    mav_bits(&b, 3);                                    /* use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter */
-    if (!reduced) {
-        int oh, sct, scf;
-        mav_bits(&b, 4);                                /* interintra, masked compound, warped motion, dual filter */
-        oh = (int)mav_bits(&b, 1);
-        if (oh) mav_bits(&b, 2);                        /* jnt_comp, ref_frame_mvs */
-        sct = (int)mav_bits(&b, 1);                     /* seq_choose_screen_content_tools */
-        scf = sct ? 2 : (int)mav_bits(&b, 1);
-        if (scf > 0) { if (!mav_bits(&b, 1)) mav_bits(&b, 1); }   /* seq_choose_integer_mv / seq_force_integer_mv */
-        if (oh) mav_bits(&b, 3);                        /* order_hint_bits_minus_1 */
-    }
-    mav_bits(&b, 3);                                    /* enable_superres, enable_cdef, enable_restoration */
-    /* color_config( ) */
-    high = (int)mav_bits(&b, 1);
-    if (o->profile == 2 && high) { twelve = (int)mav_bits(&b, 1); o->depth = twelve ? 12 : 10; }
-    else o->depth = high ? 10 : 8;
-    o->mono = o->profile == 1 ? 0 : (int)mav_bits(&b, 1);
-    desc = (int)mav_bits(&b, 1);
-    if (desc) { o->cr = (int)mav_bits(&b, 8); o->tc = (int)mav_bits(&b, 8); o->mc = (int)mav_bits(&b, 8); }
-    else { o->cr = 2; o->tc = 2; o->mc = 2; }          /* unspecified */
-    if (o->mono) { o->range = (int)mav_bits(&b, 1); o->sx = o->sy = 1; }
-    else if (o->cr == 1 && o->tc == 13 && o->mc == 0) { o->range = 1; o->sx = o->sy = 0; }   /* BT.709, sRGB, identity */
-    else {
-        o->range = (int)mav_bits(&b, 1);
-        if (o->profile == 0) { o->sx = o->sy = 1; }
-        else if (o->profile == 1) { o->sx = o->sy = 0; }
-        else if (o->depth == 12) { o->sx = (int)mav_bits(&b, 1); o->sy = o->sx ? (int)mav_bits(&b, 1) : 0; }
-        else { o->sx = 1; o->sy = 0; }
-        if (o->sx && o->sy) mav_bits(&b, 2);            /* chroma_sample_position */
-    }
-    if (!o->mono) mav_bits(&b, 1);                      /* separate_uv_delta_q */
-    o->film_grain = (int)mav_bits(&b, 1);
-    return !b.err;
+    Av1Seq s;
+    if (!av1_seq(d, n, &s)) return 0;
+    o->profile = s.profile; o->still = s.still; o->reduced = s.reduced; o->max_w = s.max_w; o->max_h = s.max_h;
+    o->depth = s.depth; o->mono = s.mono; o->sx = s.sx; o->sy = s.sy; o->cr = s.cr; o->tc = s.tc; o->mc = s.mc; o->range = s.range; o->film_grain = s.film_grain;
+    return 1;
 }
 
 /* walks the OBUs of an item (or of an av1C configOBUs field) and parses the first sequence header; 1 if found */
@@ -311,9 +238,9 @@ static int mav_parse(const mu8 *d, int n, MAvif *o) {
         if (!ispe) return 0;
     }
     /* the item's own data: the sequence header sits in the first OBUs (also in av1C, handled above) */
-    if (hasav01 && !o->seq) {
+    if (hasav01) {
         int off, len;
-        if (mav_item_data(d, n, ilocb, ilocl, idatb, idatl, pitm, &off, &len)) mav_find_seq(d + off, len, o);
+        if (mav_item_data(d, n, ilocb, ilocl, idatb, idatl, pitm, &off, &len)) { o->poff = off; o->plen = len; if (!o->seq) mav_find_seq(d + off, len, o); }
     }
     if (itype == 2) {                                    /* grid: rows, columns and output size come from the item data */
         int off, len;
@@ -391,7 +318,18 @@ static int mi_avif_info(const mu8 *d, int n, int *w, int *h) {
     *w = a.dw; *h = a.dh;
     return 1;
 }
-/* stage 2 will decode the AV1 still picture; until then AVIF files are recognised but not drawn */
-static int mi_avif(const mu8 *d, int n, unsigned *out, int w, int h) { (void)d; (void)n; (void)out; (void)w; (void)h; return 0; }
+/* Decodes an AVIF still picture into out[w * h] (0xAARRGGBB). Stage 2a: the AV1 headers and the tile layout of the primary item are parsed
+ * and checked, the tile data is not decoded yet, so this still returns 0 (the image is not drawn). */
+static int mi_avif(const mu8 *d, int n, unsigned *out, int w, int h) {
+    MAvif a; Av1Seq seq; Av1Frame *f; int r;
+    (void)out; (void)w; (void)h;
+    if (!mav_parse(d, n, &a) || a.grid || a.plen <= 0) return 0;
+    f = (Av1Frame *)MI_ALLOC(sizeof(Av1Frame));
+    if (!f) return 0;
+    r = av1_parse(d + a.poff, a.plen, &seq, f);
+    MI_FREE(f);
+    (void)r;
+    return 0;
+}
 
 #endif
