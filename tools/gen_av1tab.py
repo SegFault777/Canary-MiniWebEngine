@@ -49,6 +49,8 @@ out = ['/* SPDX-License-Identifier: GPL-3.0-only */',
        '#ifndef MWE_AV1TAB_H', '#define MWE_AV1TAB_H', '']
 total = 0
 skipped = []
+cdfs = []   # (member name, dims, has the 4-way quantiser-context dimension)
+QCTX = {'Txb_Skip', 'Eob_Pt_16', 'Eob_Pt_32', 'Eob_Pt_64', 'Eob_Pt_128', 'Eob_Pt_256', 'Eob_Pt_512', 'Eob_Pt_1024', 'Eob_Extra', 'Dc_Sign', 'Coeff_Base_Eob', 'Coeff_Base', 'Coeff_Br'}
 for f, name, dims, body in blocks:
     body = re.sub(r'/\*.*?\*/', '', body, flags=re.S)
     body = re.sub(r'//[^\n]*', '', body)
@@ -76,9 +78,30 @@ for f, name, dims, body in blocks:
         if len(cur) + len(tokn) > 118: lines.append(cur); cur = ''
         cur += tokn
     lines.append(cur)
+    mcdf = re.match(r'^Default_(.*)_Cdf$', name)
+    if mcdf: cdfs.append((mcdf.group(1), dl, mcdf.group(1) in QCTX))
     out.append('static const %s av1_%s%s = /* %s */' % (ty, name, ''.join('[%s]' % x for x in dl), f.split('.')[0]))
     out.extend(lines); out[-1] += ';'; out.append('')
     total += n
+
+# the set of adaptive CDFs of a tile: one member per default table, the coefficient ones for one quantiser context
+out.append('/* All adaptive CDFs of a tile (the spec\'s Tile*Cdf arrays; DeltaLFMulti is Delta_Lf_Multi). */')
+out.append('typedef struct {')
+for nm, dl, q in cdfs:
+    out.append('    unsigned short %s_Cdf%s;' % (nm, ''.join('[%s]' % x for x in (dl[1:] if q else dl))))
+out.append('    unsigned short Delta_Lf_Multi_Cdf[4][%s];' % [dl for nm, dl, q in cdfs if nm == 'Delta_Lf'][0][0])
+out.append('} Av1Cdf;')
+out.append('static void av1_cdf_copy(void *dst, const void *src, unsigned n) { unsigned short *d = (unsigned short *)dst; const unsigned short *s = (const unsigned short *)src; while (n--) *d++ = *s++; }')
+out.append('/* init_non_coeff_cdfs( ) + init_coeff_cdfs( ): qctx = 0..3 from base_q_idx (<= 20, <= 60, <= 120, else) */')
+out.append('static void av1_cdf_init(Av1Cdf *c, int qctx) {')
+out.append('    int i;')
+for nm, dl, q in cdfs:
+    n = 1
+    for x in (dl[1:] if q else dl): n *= int(x)
+    out.append('    av1_cdf_copy(c->%s_Cdf, %s, %d);' % (nm, ('av1_Default_%s_Cdf[qctx]' % nm) if q else ('av1_Default_%s_Cdf' % nm), n))
+out.append('    for (i = 0; i < 4; i++) av1_cdf_copy(c->Delta_Lf_Multi_Cdf[i], av1_Default_Delta_Lf_Cdf, %s);' % [dl for nm, dl, q in cdfs if nm == 'Delta_Lf'][0][0])
+out.append('}')
+out.append('')
 out.append('#endif')
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'mwe_av1tab.h'), 'w').write('\n'.join(out) + '\n')
 print(len(blocks) - len(skipped), 'tables,', total, 'values; skipped (they use a name the spec does not number):', skipped)

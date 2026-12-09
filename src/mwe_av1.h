@@ -7,6 +7,8 @@
 #ifndef MWE_AV1_H
 #define MWE_AV1_H
 
+#include "mwe_av1tab.h"      /* constant tables of the specification (generated) and the Av1Cdf context set */
+
 #define AV1_KEY_FRAME 0
 #define AV1_INTER_FRAME 1
 #define AV1_INTRA_ONLY_FRAME 2
@@ -396,6 +398,88 @@ static int av1_frame_header(Av1Br *b, const Av1Seq *s, int tid, int sid, Av1Fram
         }
     }
     return !b->err;
+}
+
+
+/* ---- symbol decoder (8.2 / 9.3): init_symbol, read_symbol, read_bool, read_literal, exit_symbol ---- */
+typedef struct {
+    const mu8 *d; int n;          /* the tile's bytes */
+    int pos;                      /* bit position of the next unread bit */
+    int maxbits;                  /* SymbolMaxBits */
+    unsigned val, rng;            /* SymbolValue, SymbolRange */
+    int noupdate;                 /* disable_cdf_update */
+} Av1Sym;
+static unsigned av1_sym_get(Av1Sym *s, int cnt) {          /* f(cnt) for cnt <= 16; the caller never reads past the tile (maxbits) */
+    unsigned v = 0;
+    while (cnt > 0) {
+        int byte = s->pos >> 3, off = s->pos & 7, take = 8 - off, k;
+        unsigned b = byte < s->n ? s->d[byte] : 0;
+        if (take > cnt) take = cnt;
+        k = (int)((b >> (8 - off - take)) & ((1u << take) - 1));
+        v = v << take | (unsigned)k;
+        s->pos += take; cnt -= take;
+    }
+    return v;
+}
+static void av1_sym_init(Av1Sym *s, const mu8 *d, int sz, int disable_update) {
+    int nb = sz * 8 < 15 ? sz * 8 : 15; unsigned buf, padded;
+    s->d = d; s->n = sz; s->pos = 0; s->noupdate = disable_update;
+    buf = av1_sym_get(s, nb);
+    padded = buf << (15 - nb);
+    s->val = ((1u << 15) - 1) ^ padded;
+    s->rng = 1u << 15;
+    s->maxbits = 8 * sz - 15;
+}
+static int av1_floorlog2(unsigned x) { int r = 0; while (x > 1) { x >>= 1; r++; } return r; }
+/* cdf has N + 1 entries: N cumulative values (the last is 32768) and the adaptation counter */
+static int av1_sym_read(Av1Sym *s, unsigned short *cdf, int N) {
+    unsigned cur = s->rng, prev; int symbol = -1, bits, nb;
+    do {
+        unsigned f;
+        symbol++;
+        prev = cur;
+        f = (1u << 15) - cdf[symbol];
+        cur = (((s->rng >> 8) * (f >> 6)) >> 1) + 4u * (unsigned)(N - symbol - 1);
+    } while (s->val < cur);
+    s->rng = prev - cur;
+    s->val -= cur;
+    bits = 15 - av1_floorlog2(s->rng);
+    s->rng <<= bits;
+    nb = s->maxbits > 0 ? (bits < s->maxbits ? bits : s->maxbits) : 0;
+    if (bits > 0) {
+        unsigned nd = av1_sym_get(s, nb), padded = nd << (bits - nb);
+        s->val = padded ^ (((s->val + 1) << bits) - 1);
+        s->maxbits -= bits;
+    }
+    if (!s->noupdate) {
+        int rate = 3 + (cdf[N] > 15) + (cdf[N] > 31) + (av1_floorlog2((unsigned)N) < 2 ? av1_floorlog2((unsigned)N) : 2), i;
+        unsigned tmp = 0;
+        for (i = 0; i < N - 1; i++) {
+            if (i == symbol) tmp = 1u << 15;
+            if (tmp < cdf[i]) cdf[i] = (unsigned short)(cdf[i] - ((cdf[i] - tmp) >> rate));
+            else cdf[i] = (unsigned short)(cdf[i] + ((tmp - cdf[i]) >> rate));
+        }
+        cdf[N] += cdf[N] < 32;
+    }
+    return symbol;
+}
+static int av1_sym_bool(Av1Sym *s) {
+    unsigned short cdf[3]; int noupd = s->noupdate, r;
+    cdf[0] = 1 << 14; cdf[1] = 1 << 15; cdf[2] = 0;
+    s->noupdate = 1; r = av1_sym_read(s, cdf, 2); s->noupdate = noupd;
+    return r;
+}
+static unsigned av1_sym_lit(Av1Sym *s, int n) { unsigned x = 0; while (n-- > 0) x = 2 * x + (unsigned)av1_sym_bool(s); return x; }
+/* exit_symbol( ): 1 if the tile ended the way a conforming stream does (the padding rules of 8.2.4), 0 otherwise */
+static int av1_sym_exit(Av1Sym *s) {
+    int trailing, end, x;
+    if (s->maxbits < -14) return 0;
+    trailing = s->pos - (15 < s->maxbits + 15 ? 15 : s->maxbits + 15);
+    end = s->pos + (s->maxbits > 0 ? s->maxbits : 0);
+    if (trailing < 0 || end > s->n * 8) return 0;
+    if (!((s->d[trailing >> 3] >> (7 - (trailing & 7))) & 1)) return 0;
+    for (x = trailing + 1; x < end; x++) if ((s->d[x >> 3] >> (7 - (x & 7))) & 1) return 0;
+    return 1;
 }
 
 /* ---- the OBU walk: finds the sequence header and the first frame (header + tile data) of a temporal unit ---- */

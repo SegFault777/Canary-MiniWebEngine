@@ -73,5 +73,16 @@ PY
     done
 done
 if [ $bad = 0 ]; then pass=$((pass+1)); echo "ok   damaged and truncated AV1 data is handled"; else fail=$((fail+1)); fi
+# symbol decoder round trip: random symbols, booleans and literals written by an encoder derived from the specification, adaptive and fixed CDFs
+$CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w sym.c -o /tmp/avsym_t || { echo "FAIL  build sym"; exit 1; }
+rm -rf /tmp/avsym_cases; python3 symtest.py /tmp/avsym_cases 120 >/dev/null
+sbad=0
+i=0
+while [ $i -lt 120 ]; do
+    r=$(/tmp/avsym_t /tmp/avsym_cases/case$i.txt /tmp/avsym_cases/case$i.bin 2>&1 | tail -1)
+    case "$r" in ok*) ;; *) sbad=$((sbad+1)); echo "FAIL symbol decoder case $i: $r";; esac
+    i=$((i+1))
+done
+if [ $sbad = 0 ]; then pass=$((pass+1)); echo "ok   symbol decoder: 120 round-trip cases (symbols, bools, literals, adaptation, exit conditions)"; else fail=$((fail+1)); fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]

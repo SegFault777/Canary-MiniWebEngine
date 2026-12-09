@@ -328,7 +328,7 @@ static int mi_avif(const mu8 *d, int n, unsigned *out, int w, int h) {
     if (!f) return 0;
     r = av1_parse(d + a.poff, a.plen, &seq, f);
     MI_FREE(f);
-    (void)r;
+    (void)r; (void)av1_sym_init; (void)av1_sym_exit; (void)av1_sym_lit; (void)av1_cdf_init;   /* used by the tile decoder (stage 2c) */
     return 0;
 }
 
