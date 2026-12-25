@@ -1,5 +1,5 @@
 /* ===================================================================================
- * MiniWebEngine JavaScript subset (v0.15-h)
+ * MiniWebEngine JavaScript subset (v0.15-i)
  * Tree-walking interpreter, mark/sweep heap (collected between events), DOM bindings.
  * No libc, no malloc, no libm. Strings are UTF-8; length/index/slice count code points.
  * ================================================================================== */
@@ -1215,7 +1215,7 @@ static JNd*jparse(const char*src,int n){
 static int jthrow,jabort,jshort,jdepth,jline_cur;static j64 jsteps;static JStr*jlabel;
 static int jnewcall;
 static JOb*jcurnat;                       /* the native function object being called (closure data for natives) */
-static JV jawait(JV v);static JV jyieldeval(JNd*n,JOb*env);static JOb*jiterfrom(JV v);static void jmicrorun(void);static int jissym(JV v);
+static JV jawait(JV v);static JV jyieldeval(JNd*n,JOb*env);static JOb*jiterfrom(JV v);static void jmicrorun(void);static int jmicrostep(void);static int jissym(JV v);
 static JV jmkregex(JStr*pat,JStr*flags);
 static int jdomget(JOb*o,JStr*k,JV*out);
 static int jdomset(JOb*o,JStr*k,JV v);
@@ -3876,6 +3876,8 @@ static int jruntimers(j64 now){
    if(t.fn.t==JT_O&&jtm[best].iv==0&&0){}
    jsteps=0;jdepth=0;
    jcall(t.fn,jobj(jGlob),av,t.na);
+   if(jthrow||jabort){jreport();}
+   jsteps=0;while(!jabort&&jmicrostep()){}   /* microtask checkpoint after every timer / frame callback */
    if(jthrow||jabort){jreport();}}
   ran++;}
  return ran;}

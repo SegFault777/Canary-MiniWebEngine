@@ -21,4 +21,8 @@ $RUN "$OUT/mwe" $T/dom.html "$OUT/x.bmp" > "$OUT/dom.got" 2>&1 || true
 if cmp -s "$OUT/dom.got" $T/dom.out; then echo "ok   dom"; else echo "FAIL dom"; diff "$OUT/dom.got" $T/dom.out | head -10; fail=1; fi
 $RUN "$OUT/jt" $T/events.html "c:10,10" "c:10,10" "c:10,80" "c:5,100" "t:120" "k:ArrowLeft" "e:console.log(document.getElementById('o').textContent,document.getElementById('cb').checked)" > "$OUT/events.got" 2>&1 || true
 if cmp -s "$OUT/events.got" $T/events.out; then echo "ok   events"; else echo "FAIL events"; diff "$OUT/events.got" $T/events.out | head -10; fail=1; fi
+# ticks: microtasks run between timer callbacks (ticks.out was produced by Node.js)
+{ echo '<html><body><script>'; cat $T/ticks.js; echo '</script></body></html>'; } > "$OUT/ticks.html"
+$RUN "$OUT/jt" "$OUT/ticks.html" "t:0" "t:5" "t:5" "t:10" "t:10" > "$OUT/ticks.got" 2>&1 || true
+if cmp -s "$OUT/ticks.got" $T/ticks.out; then echo "ok   ticks"; else echo "FAIL ticks"; diff "$OUT/ticks.got" $T/ticks.out | head -10; fail=1; fi
 exit $fail
