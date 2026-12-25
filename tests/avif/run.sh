@@ -86,5 +86,7 @@ done
 if [ $sbad = 0 ]; then pass=$((pass+1)); echo "ok   symbol decoder: 120 round-trip cases (symbols, bools, literals, adaptation, exit conditions)"; else fail=$((fail+1)); fi
 # scan order selection (src/mwe_av1blk.h)
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w scan.c -o /tmp/avscan_t && /tmp/avscan_t; then pass=$((pass+1)); echo "ok   scan orders"; else fail=$((fail+1)); echo "FAIL scan orders"; fi
+# partition tree (src/mwe_av1blk.h)
+if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w part.c -o /tmp/avpart_t && /tmp/avpart_t; then pass=$((pass+1)); echo "ok   partition tree"; else fail=$((fail+1)); echo "FAIL partition tree"; fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]
