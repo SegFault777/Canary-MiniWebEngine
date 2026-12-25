@@ -3,7 +3,7 @@
 # Generates src/mwe_av1tab.h from the AV1 bitstream specification (https://github.com/AOMediaCodec/av1-spec, the markdown sources):
 # every constant array the spec defines (default CDFs, scan orders, quantizer lookups and matrices, filters, ...) as a plain C array
 # av1_<Name>, symbolic names resolved to numbers, the smallest element type that fits.
-#   python3 tools/gen_av1tab.py <directory with 03.symbols.md 07.bitstream.semantics.md 08.decoding.process.md 09.parsing.process.md 10.additional.tables.md>
+#   python3 tools/gen_av1tab.py <directory with 03.symbols.md 06.bitstream.syntax.md 07.bitstream.semantics.md 08.decoding.process.md 09.parsing.process.md 10.additional.tables.md>
 import re, sys, os
 d = sys.argv[1] if len(sys.argv) > 1 else '.'
 def rd(n): return open(os.path.join(d, n), encoding='utf-8').read()
@@ -21,16 +21,17 @@ for m in re.finditer(r'^\|\s*(\d+)\s*\|\s*`?([A-Z][A-Z0-9_]*)`?[ \t]*(?:\||$)', 
     sem.setdefault(m.group(2), set()).add(int(m.group(1)))
 # reference frame and restoration type names: the spec defines them in prose, not in a table
 sym.update({'INTRA_FRAME': 0, 'LAST_FRAME': 1, 'LAST2_FRAME': 2, 'LAST3_FRAME': 3, 'GOLDEN_FRAME': 4, 'BWDREF_FRAME': 5, 'ALTREF2_FRAME': 6, 'ALTREF_FRAME': 7, 'RESTORE_NONE': 0, 'RESTORE_WIENER': 1, 'RESTORE_SGRPROJ': 2, 'RESTORE_SWITCHABLE': 3})
+FILES = ['06.bitstream.syntax.md', '07.bitstream.semantics.md', '08.decoding.process.md', '09.parsing.process.md', '10.additional.tables.md']
 class Skip(Exception): pass
 unresolved = set()
-alltabs = set(re.findall(r'^([A-Z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)+=\s*\{', rd('08.decoding.process.md') + rd('09.parsing.process.md') + rd('10.additional.tables.md'), re.M))
+alltabs = set(re.findall(r'^([A-Z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)+=\s*\{', ''.join(rd(f) for f in FILES), re.M))
 def val(tok):
     if tok in alltabs: raise Skip(tok)
     if tok in sym: return sym[tok]
     if tok in sem and len(sem[tok]) == 1: return next(iter(sem[tok]))
     raise Skip(tok + (' ambiguous %s' % sorted(sem[tok]) if tok in sem else ''))
 blocks, seen = [], set()
-for f in ['08.decoding.process.md', '09.parsing.process.md', '10.additional.tables.md']:
+for f in FILES:
     t = rd(f)
     for m in re.finditer(r'~~~~~ c\n(.*?)\n~~~~~', t, re.S):
         b = m.group(1)
@@ -78,6 +79,7 @@ for f, name, dims, body in blocks:
         if len(cur) + len(tokn) > 118: lines.append(cur); cur = ''
         cur += tokn
     lines.append(cur)
+    if '_Scan_' in name: ty = 'unsigned short'   # one pointer type for get_scan( )
     mcdf = re.match(r'^Default_(.*)_Cdf$', name)
     if mcdf: cdfs.append((mcdf.group(1), dl, mcdf.group(1) in QCTX))
     out.append('static const %s av1_%s%s = /* %s */' % (ty, name, ''.join('[%s]' % x for x in dl), f.split('.')[0]))
