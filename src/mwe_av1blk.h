@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* AV1 block parsing (AVIF stage 2c, work in progress). So far: coefficient scan order selection (5.11.41) and the partition tree (5.11.4).
+/* AV1 block parsing (AVIF stage 2c, work in progress). So far: coefficient scan order selection (5.11.41) the partition tree (5.11.4) and the intra mode symbols of a block.
  * Include after mwe_av1.h. TX sizes and types are the specification's numbers. */
 #ifndef MWE_AV1BLK_H
 #define MWE_AV1BLK_H
@@ -99,6 +99,57 @@ static void av1_decode_partition(Av1Part *p, int r, int c, int size) {
     case AV1_P_HORZ_4: for (i = 0; i < 4; i++) if (i < 3 || r + q * 3 < p->mi_rows) av1_part_block(p, r + q * i, c, sub); break;
     default: for (i = 0; i < 4; i++) if (i < 3 || c + q * 3 < p->mi_cols) av1_part_block(p, r, c + q * i, sub); break;
     }
+}
+
+/* ---- intra mode symbols of one block -------------------------------------------------------------------------------------------
+ * The part of intra_frame_mode_info( ) after intrabc: y / uv mode, angle deltas, CFL alphas, filter intra, plus read_skip( ).
+ * NOT here yet: segment id, cdef index, delta q / lf, intrabc and palette; a caller must not use this for a frame or block that
+ * would code any of them (palette sits between the uv angle and filter intra). */
+#define AV1_DC_PRED 0
+#define AV1_V_PRED 1
+#define AV1_D67_PRED 8                          /* V_PRED .. D67_PRED are the directional modes */
+#define AV1_UV_CFL_PRED 13
+
+typedef struct {
+    unsigned char skip, y_mode, uv_mode, use_filter_intra, filter_intra_mode;
+    signed char angle_y, angle_uv, cfl_u, cfl_v;
+} Av1Modes;
+
+/* ctx = number of skipped neighbours (above, left; 0 where unavailable) */
+static int av1_read_skip(Av1Sym *s, Av1Cdf *c, int above_skip, int left_skip) {
+    return av1_sym_read(s, c->Skip_Cdf[above_skip + left_skip], 2);
+}
+
+/* above_mode / left_mode: the neighbours' YModes, AV1_DC_PRED where unavailable. cfl_allowed: see av1_cfl_allowed. */
+static void av1_read_intra_modes(Av1Sym *s, Av1Cdf *c, Av1Modes *m, int size, int above_mode, int left_mode,
+                                 int has_chroma, int cfl_allowed, int filter_intra_enabled) {
+    int big = size >= AV1_B8X8, bw = 4 * av1_Num_4x4_Blocks_Wide[size], bh = 4 * av1_Num_4x4_Blocks_High[size];
+    m->uv_mode = AV1_DC_PRED; m->angle_y = m->angle_uv = m->cfl_u = m->cfl_v = 0; m->use_filter_intra = m->filter_intra_mode = 0;
+    m->y_mode = (unsigned char)av1_sym_read(s, c->Intra_Frame_Y_Mode_Cdf[av1_Intra_Mode_Context[above_mode]][av1_Intra_Mode_Context[left_mode]], 13);
+    if (big && m->y_mode >= AV1_V_PRED && m->y_mode <= AV1_D67_PRED)
+        m->angle_y = (signed char)(av1_sym_read(s, c->Angle_Delta_Cdf[m->y_mode - AV1_V_PRED], 7) - 3);
+    if (has_chroma) {
+        m->uv_mode = (unsigned char)(cfl_allowed ? av1_sym_read(s, c->Uv_Mode_Cfl_Allowed_Cdf[m->y_mode], 14)
+                                                 : av1_sym_read(s, c->Uv_Mode_Cfl_Not_Allowed_Cdf[m->y_mode], 13));
+        if (m->uv_mode == AV1_UV_CFL_PRED) {
+            static const unsigned char vctx[8] = { 0, 3, 0, 1, 4, 0, 2, 5 };     /* entries 2 and 5 are never used */
+            int signs = av1_sym_read(s, c->Cfl_Sign_Cdf, 8), su = (signs + 1) / 3, sv = (signs + 1) % 3, a;   /* 0 zero, 1 neg */
+            if (su) { a = 1 + av1_sym_read(s, c->Cfl_Alpha_Cdf[signs - 2], 16); m->cfl_u = (signed char)(su == 1 ? -a : a); }
+            if (sv) { a = 1 + av1_sym_read(s, c->Cfl_Alpha_Cdf[vctx[signs]], 16); m->cfl_v = (signed char)(sv == 1 ? -a : a); }
+        }
+        if (big && m->uv_mode >= AV1_V_PRED && m->uv_mode <= AV1_D67_PRED)
+            m->angle_uv = (signed char)(av1_sym_read(s, c->Angle_Delta_Cdf[m->uv_mode - AV1_V_PRED], 7) - 3);
+    }
+    if (filter_intra_enabled && m->y_mode == AV1_DC_PRED && bw <= 32 && bh <= 32) {
+        m->use_filter_intra = (unsigned char)av1_sym_read(s, c->Filter_Intra_Cdf[size], 2);
+        if (m->use_filter_intra) m->filter_intra_mode = (unsigned char)av1_sym_read(s, c->Filter_Intra_Mode_Cdf, 5);
+    }
+}
+
+/* Whether uv_mode may be CFL: lossless needs a 4 x 4 chroma block, otherwise the luma block is at most 32 x 32. */
+static int av1_cfl_allowed(int size, int lossless, int ssx, int ssy) {
+    if (lossless) return av1_Subsampled_Size[size][ssx][ssy] == 0;              /* BLOCK_4X4 */
+    return 4 * av1_Num_4x4_Blocks_Wide[size] <= 32 && 4 * av1_Num_4x4_Blocks_High[size] <= 32;
 }
 
 #endif
