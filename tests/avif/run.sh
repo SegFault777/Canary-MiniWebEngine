@@ -94,5 +94,12 @@ if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=unde
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w delta.c -o /tmp/avdelta_t && /tmp/avdelta_t; then pass=$((pass+1)); echo "ok   cdef, deltas, tx size"; else fail=$((fail+1)); echo "FAIL cdef, deltas, tx size"; fi
 # coefficients (src/mwe_av1blk.h)
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w coeffs.c -o /tmp/avcoef_t && /tmp/avcoef_t; then pass=$((pass+1)); echo "ok   coefficients"; else fail=$((fail+1)); echo "FAIL coefficients"; fi
+# whole tiles of real libaom files (tests/avif/data/tiles): every tile must parse to a valid exit
+if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w tiles.c -o /tmp/avtiles_t; then
+    for f in data/tiles/*.avif; do
+        if /tmp/avtiles_t "$f" >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tiles $f"; fi
+    done
+    echo "ok   tile parsing"
+else fail=$((fail+1)); echo "FAIL tiles.c build"; fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]

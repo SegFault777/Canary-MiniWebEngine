@@ -62,7 +62,7 @@ static int av1_split_or(Av1Sym *s, const unsigned short *pc, int size, int vert)
 /* decode_partition( r, c, bSize ); bSize is a square block size. */
 static void av1_decode_partition(Av1Part *p, int r, int c, int size) {
     int n4, half, q, rows, cols, bsl, ctx, type, sub, split, i;
-    if (r >= p->mi_rows || c >= p->mi_cols) return;
+    if (r >= p->row1 || c >= p->col1) return;
     n4 = av1_Num_4x4_Blocks_Wide[size]; half = n4 >> 1; q = half >> 1;
     rows = r + half < p->mi_rows; cols = c + half < p->mi_cols;
     if (size < AV1_B8X8) type = AV1_P_NONE;
@@ -111,7 +111,7 @@ static void av1_decode_partition(Av1Part *p, int r, int c, int size) {
 #define AV1_UV_CFL_PRED 13
 
 typedef struct {
-    unsigned char skip, y_mode, uv_mode, use_filter_intra, filter_intra_mode;
+    unsigned char skip, y_mode, uv_mode, use_filter_intra, filter_intra_mode, palette;   /* palette: the block uses one */
     signed char angle_y, angle_uv, cfl_u, cfl_v;
 } Av1Modes;
 
@@ -122,9 +122,9 @@ static int av1_read_skip(Av1Sym *s, Av1Cdf *c, int above_skip, int left_skip) {
 
 /* above_mode / left_mode: the neighbours' YModes, AV1_DC_PRED where unavailable. cfl_allowed: see av1_cfl_allowed. */
 static void av1_read_intra_modes(Av1Sym *s, Av1Cdf *c, Av1Modes *m, int size, int above_mode, int left_mode,
-                                 int has_chroma, int cfl_allowed, int filter_intra_enabled) {
+                                 int has_chroma, int cfl_allowed, int filter_intra_enabled, int screen_content) {
     int big = size >= AV1_B8X8, bw = 4 * av1_Num_4x4_Blocks_Wide[size], bh = 4 * av1_Num_4x4_Blocks_High[size];
-    m->uv_mode = AV1_DC_PRED; m->angle_y = m->angle_uv = m->cfl_u = m->cfl_v = 0; m->use_filter_intra = m->filter_intra_mode = 0;
+    m->uv_mode = AV1_DC_PRED; m->angle_y = m->angle_uv = m->cfl_u = m->cfl_v = 0; m->use_filter_intra = m->filter_intra_mode = m->palette = 0;
     m->y_mode = (unsigned char)av1_sym_read(s, c->Intra_Frame_Y_Mode_Cdf[av1_Intra_Mode_Context[above_mode]][av1_Intra_Mode_Context[left_mode]], 13);
     if (big && m->y_mode >= AV1_V_PRED && m->y_mode <= AV1_D67_PRED)
         m->angle_y = (signed char)(av1_sym_read(s, c->Angle_Delta_Cdf[m->y_mode - AV1_V_PRED], 7) - 3);
@@ -139,6 +139,14 @@ static void av1_read_intra_modes(Av1Sym *s, Av1Cdf *c, Av1Modes *m, int size, in
         }
         if (big && m->uv_mode >= AV1_V_PRED && m->uv_mode <= AV1_D67_PRED)
             m->angle_uv = (signed char)(av1_sym_read(s, c->Angle_Delta_Cdf[m->uv_mode - AV1_V_PRED], 7) - 3);
+    }
+    /* palette_mode_info( ): only the two flags; the colours of a palette block are not parsed, so the caller must stop on one.
+     * No earlier block can have had a palette then, which makes the neighbour context of has_palette_y always 0. */
+    if (screen_content && big && bw <= 64 && bh <= 64) {
+        int bctx = av1_Mi_Width_Log2[size] + av1_Mi_Height_Log2[size] - 2;
+        if (m->y_mode == AV1_DC_PRED && av1_sym_read(s, c->Palette_Y_Mode_Cdf[bctx][0], 2)) m->palette = 1;
+        else if (has_chroma && m->uv_mode == AV1_DC_PRED && av1_sym_read(s, c->Palette_Uv_Mode_Cdf[0], 2)) m->palette = 1;
+        if (m->palette) return;
     }
     if (filter_intra_enabled && m->y_mode == AV1_DC_PRED && bw <= 32 && bh <= 32) {
         m->use_filter_intra = (unsigned char)av1_sym_read(s, c->Filter_Intra_Cdf[size], 2);
@@ -333,6 +341,148 @@ static void av1_read_coeffs(Av1Sym *s, Av1Cdf *c, Av1Coeffs *k) {
         k->quant[pos] = sign ? -v : v;
     }
     k->cul_level = cul;
+}
+
+/* ---- tile decoding: blocks, residual, tile loop (syntax only, no pixels yet) --------------------------------------------------- */
+typedef struct {
+    const Av1Seq *seq; const Av1Frame *f;
+    Av1Sym sym; Av1Cdf cdf; Av1Part part; Av1Coeffs co;
+    int cur_q, delta_lf[4], read_deltas;
+    signed char cdef_idx[4];
+    unsigned char *y_mode, *skip, *tx_size;                  /* per 4 x 4 block */
+    unsigned char *above_level[3], *above_dc[3], *left_level[3], *left_dc[3];    /* per 4 x 4 column / row of each plane */
+    int unsupported;
+    long blocks, coded_tx;                                   /* statistics */
+} Av1Tiles;
+
+static void av1_tile_block(Av1Part *p, int r, int c, int size) {
+    Av1Tiles *t = (Av1Tiles *)p->user; const Av1Seq *q = t->seq; const Av1Frame *f = t->f;
+    int bw4 = av1_Num_4x4_Blocks_Wide[size], bh4 = av1_Num_4x4_Blocks_High[size], cols = p->mi_cols, rows = p->mi_rows;
+    int au = r - 1 >= p->row0, al = c - 1 >= p->col0, lossless = f->lossless[0];
+    int chroma = !(bh4 == 1 && q->sy && !(r & 1)) && !(bw4 == 1 && q->sx && !(c & 1)) && q->num_planes > 1;
+    int x, y, pl, skip, tx, above_w, left_h, cx, cy, wch, hch, chunk;
+    int sb = q->sb128 ? AV1_B128 : 12;
+    size_t at = (size_t)r * cols + c;
+    Av1Modes m;
+
+    if (t->unsupported) return;                              /* the rest of the symbols cannot be trusted */
+    t->blocks++;
+    /* intra_frame_mode_info( ) */
+    skip = av1_read_skip(&t->sym, &t->cdf, au ? t->skip[at - cols] : 0, al ? t->skip[at - 1] : 0);
+    if (!(skip || f->coded_lossless || !q->cdef)) av1_read_cdef(&t->sym, t->cdef_idx, r, c, size, f->cdef_bits);
+    if (t->read_deltas && !(size == sb && skip)) {
+        t->cur_q = av1_read_delta_q(&t->sym, &t->cdf, t->cur_q, f->delta_q_res);
+        if (f->delta_lf_present) av1_read_delta_lf(&t->sym, &t->cdf, t->delta_lf, f->delta_lf_multi, q->num_planes, f->delta_lf_res);
+    }
+    t->read_deltas = 0;
+    av1_read_intra_modes(&t->sym, &t->cdf, &m, size, au ? t->y_mode[at - cols] : 0, al ? t->y_mode[at - 1] : 0, chroma,
+                         av1_cfl_allowed(size, lossless, q->sx, q->sy), q->filter_intra, f->allow_sct);
+    if (m.palette) { t->unsupported = 1; return; }
+    /* read_block_tx_size( ) */
+    above_w = au ? av1_Tx_Width[t->tx_size[at - cols]] : 0;
+    left_h = al ? av1_Tx_Height[t->tx_size[at - 1]] : 0;
+    tx = av1_read_tx_size(&t->sym, &t->cdf, size, lossless, f->tx_mode, above_w, left_h);
+    for (y = r; y < r + bh4 && y < rows; y++)
+        for (x = c; x < c + bw4 && x < cols; x++) {
+            size_t k = (size_t)y * cols + x;
+            t->y_mode[k] = m.y_mode; t->skip[k] = (unsigned char)skip; t->tx_size[k] = (unsigned char)tx;
+        }
+
+    /* reset_block_context( ) and residual( ) */
+    wch = bw4 > 16 ? bw4 >> 4 : 1; hch = bh4 > 16 ? bh4 >> 4 : 1;
+    chunk = wch > 1 || hch > 1 ? 12 : size;                  /* 12 = BLOCK_64X64 */
+    for (cy = 0; cy < hch; cy++) for (cx = 0; cx < wch; cx++)
+        for (pl = 0; pl < 1 + 2 * chroma; pl++) {
+            int sx = pl ? q->sx : 0, sy = pl ? q->sy : 0, txs = lossless ? 0 : tx, plsz, sw, sh, w4, h4, bx, by, i, j, k;
+            int max4x = cols >> sx, max4y = rows >> sy;
+            if (pl && !lossless) {                            /* get_tx_size( ) */
+                txs = av1_Max_Tx_Size_Rect[av1_Subsampled_Size[size][sx][sy]];
+                if (av1_Tx_Width[txs] == 64 || av1_Tx_Height[txs] == 64)
+                    txs = av1_Tx_Width[txs] == 16 ? 9 : av1_Tx_Height[txs] == 16 ? 10 : 3;   /* 16X32, 32X16, 32X32 */
+            }
+            w4 = av1_Tx_Width[txs] >> 2; h4 = av1_Tx_Height[txs] >> 2;
+            plsz = av1_Subsampled_Size[chunk][sx][sy];
+            sw = av1_Num_4x4_Blocks_Wide[plsz]; sh = av1_Num_4x4_Blocks_High[plsz];
+            bx = (c >> sx) + ((cx << 4) >> sx); by = (r >> sy) + ((cy << 4) >> sy);
+            for (j = 0; j < sh; j += h4) for (i = 0; i < sw; i += w4) {
+                int x4 = bx + i, y4 = by + j, level = 0, dc = 0;
+                if (x4 * 4 >= (cols * 4) >> sx || y4 * 4 >= (rows * 4) >> sy) continue;
+                if (!skip) {
+                    int above = 0, left = 0, dcsum = 0, bs = av1_Subsampled_Size[size][sx][sy];
+                    int bw = 4 * av1_Num_4x4_Blocks_Wide[bs], bh = 4 * av1_Num_4x4_Blocks_High[bs];
+                    for (k = 0; k < w4; k++) if (x4 + k < max4x) {
+                        int l = t->above_level[pl][x4 + k], d = t->above_dc[pl][x4 + k];
+                        if (pl) above |= l | d; else if (l > above) above = l;
+                        dcsum += d == 2 ? 1 : d == 1 ? -1 : 0;
+                    }
+                    for (k = 0; k < h4; k++) if (y4 + k < max4y) {
+                        int l = t->left_level[pl][y4 + k], d = t->left_dc[pl][y4 + k];
+                        if (pl) left |= l | d; else if (l > left) left = l;
+                        dcsum += d == 2 ? 1 : d == 1 ? -1 : 0;
+                    }
+                    t->co.tx = txs; t->co.plane = pl;
+                    t->co.skip_ctx = av1_txb_skip_ctx(pl, above, left, bw == w4 * 4 && bh == h4 * 4, bw * bh > 16 * w4 * h4);
+                    t->co.dc_ctx = av1_dc_sign_ctx(dcsum);
+                    t->co.lossless = lossless; t->co.qindex = f->base_q_idx; t->co.reduced_tx_set = f->reduced_tx_set;
+                    t->co.intra_dir = m.use_filter_intra ? av1_Filter_Intra_Mode_To_Intra_Dir[m.filter_intra_mode] : m.y_mode;
+                    t->co.uv_mode = m.uv_mode;
+                    av1_read_coeffs(&t->sym, &t->cdf, &t->co);
+                    level = t->co.cul_level; dc = t->co.dc_category;
+                    t->coded_tx += t->co.eob > 0;
+                }
+                for (k = 0; k < w4; k++) { t->above_level[pl][x4 + k] = (unsigned char)level; t->above_dc[pl][x4 + k] = (unsigned char)dc; }
+                for (k = 0; k < h4; k++) { t->left_level[pl][y4 + k] = (unsigned char)level; t->left_dc[pl][y4 + k] = (unsigned char)dc; }
+            }
+            if (skip) {                                       /* the whole block, including what lies outside the frame */
+                int x0 = c >> sx, y0 = r >> sy, nx = ((c + bw4 - 1) >> sx) - x0 + 1, ny = ((r + bh4 - 1) >> sy) - y0 + 1;
+                memset(t->above_level[pl] + x0, 0, nx); memset(t->above_dc[pl] + x0, 0, nx);
+                memset(t->left_level[pl] + y0, 0, ny); memset(t->left_dc[pl] + y0, 0, ny);
+            }
+        }
+}
+
+/* Parses every tile of an intra frame. d: the buffer the frame's tile offsets refer to.
+ * 1 = all tiles parsed and ended with valid padding, 0 = damaged stream or parser error, -1 = uses a tool not handled yet,
+ * -2 = out of memory. */
+static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Frame *f, Av1Tiles *t) {
+    int i, pl, r, c, ok = 1, rows = f->mi_rows, cols = f->mi_cols, qctx;
+    size_t n = (size_t)rows * cols, col_len = (size_t)cols + 32, row_len = (size_t)rows + 32;
+    unsigned char *mem;
+    if (!f->intra || f->seg_enabled || f->allow_intrabc || f->uses_lr) return -1;
+    mem = (unsigned char *)MI_ALLOC(4 * n + 6 * col_len + 6 * row_len);
+    if (!mem) return -2;
+    memset(mem, 0, 4 * n + 6 * col_len + 6 * row_len);
+    memset(t, 0, sizeof *t);
+    t->seq = q; t->f = f;
+    t->part.mi_sizes = mem; t->y_mode = mem + n; t->skip = mem + 2 * n; t->tx_size = mem + 3 * n;
+    for (pl = 0; pl < 3; pl++) {
+        t->above_level[pl] = mem + 4 * n + 2 * pl * col_len; t->above_dc[pl] = t->above_level[pl] + col_len;
+        t->left_level[pl] = mem + 4 * n + 6 * col_len + 2 * pl * row_len; t->left_dc[pl] = t->left_level[pl] + row_len;
+    }
+    qctx = f->base_q_idx <= 20 ? 0 : f->base_q_idx <= 60 ? 1 : f->base_q_idx <= 120 ? 2 : 3;
+    for (i = 0; i < f->ntiles && ok == 1; i++) {
+        int tr = f->tiles[i].row, tc = f->tiles[i].col, step = q->sb128 ? 32 : 16;
+        Av1Part *p = &t->part;
+        av1_cdf_init(&t->cdf, qctx);
+        av1_sym_init(&t->sym, d + f->tiles[i].off, f->tiles[i].len, f->disable_cdf_update);
+        p->sym = &t->sym; p->cdf = &t->cdf; p->block = av1_tile_block; p->user = t;
+        p->mi_rows = rows; p->mi_cols = cols;
+        p->row0 = f->mi_row_starts[tr]; p->row1 = f->mi_row_starts[tr + 1];
+        p->col0 = f->mi_col_starts[tc]; p->col1 = f->mi_col_starts[tc + 1];
+        t->cur_q = f->base_q_idx; memset(t->delta_lf, 0, sizeof t->delta_lf);
+        memset(mem + 4 * n, 0, 6 * col_len);                   /* above context */
+        for (r = p->row0; r < p->row1; r += step) {
+            memset(mem + 4 * n + 6 * col_len, 0, 6 * row_len); /* left context */
+            for (c = p->col0; c < p->col1; c += step) {
+                t->read_deltas = f->delta_q_present;
+                memset(t->cdef_idx, -1, sizeof t->cdef_idx);
+                av1_decode_partition(p, r, c, q->sb128 ? AV1_B128 : 12);
+            }
+        }
+        ok = t->unsupported ? -1 : av1_sym_exit(&t->sym);
+    }
+    MI_FREE(mem);
+    return ok;
 }
 
 #endif

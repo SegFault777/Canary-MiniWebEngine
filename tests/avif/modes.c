@@ -18,7 +18,7 @@ int main(void) {
         av1_cdf_init(&cdf, it % 4); av1_sym_init(&sym, data, sizeof data, 0);
         ok = av1_cfl_allowed(size, lossless, 1, 1);
         skips += av1_read_skip(&sym, &cdf, it & 1, it >> 1 & 1);
-        av1_read_intra_modes(&sym, &cdf, &m, size, it % 13, it / 13 % 13, chroma, ok, filt);
+        av1_read_intra_modes(&sym, &cdf, &m, size, it % 13, it / 13 % 13, chroma, ok, filt, 0);
         CHECK(m.y_mode < 13 && m.uv_mode < (ok ? 14 : 13));
         CHECK(m.angle_y >= -3 && m.angle_y <= 3 && m.angle_uv >= -3 && m.angle_uv <= 3);
         CHECK(size >= AV1_B8X8 || (!m.angle_y && !m.angle_uv));
