@@ -90,5 +90,7 @@ if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=unde
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w part.c -o /tmp/avpart_t && /tmp/avpart_t; then pass=$((pass+1)); echo "ok   partition tree"; else fail=$((fail+1)); echo "FAIL partition tree"; fi
 # intra mode symbols (src/mwe_av1blk.h)
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w modes.c -o /tmp/avmodes_t && /tmp/avmodes_t; then pass=$((pass+1)); echo "ok   intra modes"; else fail=$((fail+1)); echo "FAIL intra modes"; fi
+# cdef index, delta q / lf, transform size (src/mwe_av1blk.h)
+if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w delta.c -o /tmp/avdelta_t && /tmp/avdelta_t; then pass=$((pass+1)); echo "ok   cdef, deltas, tx size"; else fail=$((fail+1)); echo "FAIL cdef, deltas, tx size"; fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]

@@ -152,4 +152,55 @@ static int av1_cfl_allowed(int size, int lossless, int ssx, int ssy) {
     return 4 * av1_Num_4x4_Blocks_Wide[size] <= 32 && 4 * av1_Num_4x4_Blocks_High[size] <= 32;
 }
 
+/* ---- CDEF index, delta q / lf, transform size ---------------------------------------------------------------------------------- */
+
+/* read_cdef(): cdef_idx holds the four 64 x 64 entries of the current superblock, all -1 at its start. The caller skips the
+ * call for skipped blocks, coded-lossless frames, disabled CDEF and intrabc frames. r, c, size describe the block. */
+static void av1_read_cdef(Av1Sym *s, signed char cdef_idx[4], int r, int c, int size, int cdef_bits) {
+    int i = (r >> 4 & 1) * 2 + (c >> 4 & 1), y, x, v;
+    if (cdef_idx[i] != -1) return;
+    v = (int)av1_sym_lit(s, cdef_bits);
+    for (y = 0; y < av1_Num_4x4_Blocks_High[size] && y < 32; y += 16)
+        for (x = 0; x < av1_Num_4x4_Blocks_Wide[size] && x < 32; x += 16)
+            cdef_idx[((r + y) >> 4 & 1) * 2 + ((c + x) >> 4 & 1)] = (signed char)v;
+}
+
+/* The signed value shared by delta_q_abs and delta_lf_abs: a symbol below 3, or an escape with explicit bits. */
+static int av1_read_delta(Av1Sym *s, unsigned short *cdf) {
+    int a = av1_sym_read(s, cdf, 4);
+    if (a == 3) { int n = (int)av1_sym_lit(s, 3) + 1; a = (int)av1_sym_lit(s, n) + (1 << n) + 1; }
+    return a && av1_sym_lit(s, 1) ? -a : a;
+}
+
+/* read_delta_qindex(): the new CurrentQIndex. The caller handles ReadDeltas and the "whole superblock, skipped" case. */
+static int av1_read_delta_q(Av1Sym *s, Av1Cdf *c, int qindex, int res) {
+    int d = av1_read_delta(s, c->Delta_Q_Cdf);
+    if (d) { qindex += d * (1 << res); qindex = qindex < 1 ? 1 : qindex > 255 ? 255 : qindex; }
+    return qindex;
+}
+
+/* read_delta_lf() under the same conditions, plus delta_lf_present. */
+static void av1_read_delta_lf(Av1Sym *s, Av1Cdf *c, int lf[4], int multi, int planes, int res) {
+    int i, n = !multi ? 1 : planes > 1 ? 4 : 2;
+    for (i = 0; i < n; i++) {
+        int v = lf[i] + av1_read_delta(s, multi ? c->Delta_Lf_Multi_Cdf[i] : c->Delta_Lf_Cdf) * (1 << res);
+        lf[i] = v < -63 ? -63 : v > 63 ? 63 : v;
+    }
+}
+
+/* read_tx_size() in an intra frame. above_w / left_h: width / height of the neighbours' transforms in pixels, 0 if unavailable.
+ * tx_mode is the frame header's (2 = TX_MODE_SELECT). */
+static int av1_read_tx_size(Av1Sym *s, Av1Cdf *c, int size, int lossless, int tx_mode, int above_w, int left_h) {
+    int tx, depth, max_depth, ctx, i;
+    if (lossless) return 0;                                       /* TX_4X4 */
+    tx = av1_Max_Tx_Size_Rect[size]; max_depth = av1_Max_Tx_Depth[size];
+    if (size > 0 && tx_mode == 2) {
+        ctx = (above_w >= av1_Tx_Width[tx]) + (left_h >= av1_Tx_Height[tx]);
+        depth = av1_sym_read(s, max_depth == 4 ? c->Tx_64x64_Cdf[ctx] : max_depth == 3 ? c->Tx_32x32_Cdf[ctx]
+                              : max_depth == 2 ? c->Tx_16x16_Cdf[ctx] : c->Tx_8x8_Cdf[ctx], max_depth > 1 ? 3 : 2);
+        for (i = 0; i < depth; i++) tx = av1_Split_Tx_Size[tx];
+    }
+    return tx;
+}
+
 #endif
