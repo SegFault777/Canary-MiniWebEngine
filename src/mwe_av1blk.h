@@ -352,6 +352,7 @@ typedef struct {
     unsigned char *y_mode, *skip, *tx_size;                  /* per 4 x 4 block */
     unsigned char *above_level[3], *above_dc[3], *left_level[3], *left_dc[3];    /* per 4 x 4 column / row of each plane */
     int unsupported;
+    int ref_wiener[3][2][3], ref_sgr[3][2];                  /* loop restoration: previous coefficients of the tile */
     long blocks, coded_tx;                                   /* statistics */
 } Av1Tiles;
 
@@ -441,6 +442,67 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
         }
 }
 
+/* ---- loop restoration symbols (read_lr). The values are read and range-tracked but not kept yet: no filtering happens. ----------- */
+static int av1_inverse_recenter(int r, int v) { return v > 2 * r ? v : (v & 1) ? r - ((v + 1) >> 1) : r + (v >> 1); }
+
+/* decode_signed_subexp_with_ref_bool( low, high, k, r ): a value in low .. high - 1 coded relative to r */
+static int av1_read_subexp(Av1Sym *s, int low, int high, int k, int r) {
+    int mx = high - low, i = 0, mk = 0, v;
+    r -= low;
+    for (;;) {
+        int b2 = i ? k + i - 1 : k, a = 1 << b2;
+        if (mx <= mk + 3 * a) {                               /* NS( mx - mk ) */
+            int n = mx - mk, w = av1_floorlog2((unsigned)n) + 1, m = (1 << w) - n;
+            v = (int)av1_sym_lit(s, w - 1);
+            if (v >= m) v = (v << 1) - m + (int)av1_sym_lit(s, 1);
+            v += mk; break;
+        }
+        if (!av1_sym_lit(s, 1)) { v = (int)av1_sym_lit(s, b2) + mk; break; }
+        i++; mk += a;
+    }
+    return low + ((r << 1) <= mx ? av1_inverse_recenter(r, v) : mx - 1 - av1_inverse_recenter(mx - 1 - r, v));
+}
+
+static void av1_read_lr_unit(Av1Tiles *t, int pl) {
+    int ft = t->f->lr_type[pl], type, pass, j, i;              /* 1 wiener, 2 sgrproj, 3 switchable */
+    if (ft == 1) type = av1_sym_read(&t->sym, t->cdf.Use_Wiener_Cdf, 2) ? 1 : 0;
+    else if (ft == 2) type = av1_sym_read(&t->sym, t->cdf.Use_Sgrproj_Cdf, 2) ? 2 : 0;
+    else type = av1_sym_read(&t->sym, t->cdf.Restoration_Type_Cdf, 3);
+    if (type == 1) {
+        for (pass = 0; pass < 2; pass++)
+            for (j = pl ? 1 : 0; j < 3; j++)
+                t->ref_wiener[pl][pass][j] = av1_read_subexp(&t->sym, av1_Wiener_Taps_Min[j], av1_Wiener_Taps_Max[j] + 1,
+                                                             av1_Wiener_Taps_K[j], t->ref_wiener[pl][pass][j]);
+    } else if (type == 2) {
+        int set = (int)av1_sym_lit(&t->sym, 4);
+        for (i = 0; i < 2; i++) {
+            int lo = av1_Sgrproj_Xqd_Min[i], hi = av1_Sgrproj_Xqd_Max[i], v = 0;
+            if (av1_Sgr_Params[set][i * 2]) v = av1_read_subexp(&t->sym, lo, hi + 1, 4, t->ref_sgr[pl][i]);
+            else if (i == 1) v = av1_clip3(lo, hi, (1 << 7) - t->ref_sgr[pl][0]);
+            t->ref_sgr[pl][i] = v;
+        }
+    }
+}
+
+/* The restoration units that start inside the superblock at (r, c) */
+static void av1_read_lr(Av1Tiles *t, int r, int c, int sb4) {
+    const Av1Frame *f = t->f; int pl;
+    for (pl = 0; pl < t->seq->num_planes; pl++) {
+        int sx = pl ? t->seq->sx : 0, sy = pl ? t->seq->sy : 0, unit = f->lr_size[pl];
+        int urows, ucols, r0, r1, c0, c1, num, den, i, j;
+        if (!f->lr_type[pl]) continue;
+        urows = (((f->fh + sy) >> sy) + (unit >> 1)) / unit; if (urows < 1) urows = 1;
+        ucols = (((f->uw + sx) >> sx) + (unit >> 1)) / unit; if (ucols < 1) ucols = 1;
+        r0 = (r * (4 >> sy) + unit - 1) / unit; r1 = ((r + sb4) * (4 >> sy) + unit - 1) / unit;
+        num = 4 >> sx; den = unit;
+        if (f->use_superres) { num *= f->superres_denom; den *= 8; }
+        c0 = (c * num + den - 1) / den; c1 = ((c + sb4) * num + den - 1) / den;
+        if (r1 > urows) r1 = urows;
+        if (c1 > ucols) c1 = ucols;
+        for (i = r0; i < r1; i++) for (j = c0; j < c1; j++) av1_read_lr_unit(t, pl);
+    }
+}
+
 /* Parses every tile of an intra frame. d: the buffer the frame's tile offsets refer to.
  * 1 = all tiles parsed and ended with valid padding, 0 = damaged stream or parser error, -1 = uses a tool not handled yet,
  * -2 = out of memory. */
@@ -448,7 +510,7 @@ static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Fr
     int i, pl, r, c, ok = 1, rows = f->mi_rows, cols = f->mi_cols, qctx;
     size_t n = (size_t)rows * cols, col_len = (size_t)cols + 32, row_len = (size_t)rows + 32;
     unsigned char *mem;
-    if (!f->intra || f->seg_enabled || f->allow_intrabc || f->uses_lr) return -1;
+    if (!f->intra || f->seg_enabled || f->allow_intrabc) return -1;
     mem = (unsigned char *)MI_ALLOC(4 * n + 6 * col_len + 6 * row_len);
     if (!mem) return -2;
     memset(mem, 0, 4 * n + 6 * col_len + 6 * row_len);
@@ -469,6 +531,11 @@ static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Fr
         p->mi_rows = rows; p->mi_cols = cols;
         p->row0 = f->mi_row_starts[tr]; p->row1 = f->mi_row_starts[tr + 1];
         p->col0 = f->mi_col_starts[tc]; p->col1 = f->mi_col_starts[tc + 1];
+        for (pl = 0; pl < 3; pl++) {
+            int j;
+            for (j = 0; j < 3; j++) t->ref_wiener[pl][0][j] = t->ref_wiener[pl][1][j] = av1_Wiener_Taps_Mid[j];
+            t->ref_sgr[pl][0] = av1_Sgrproj_Xqd_Mid[0]; t->ref_sgr[pl][1] = av1_Sgrproj_Xqd_Mid[1];
+        }
         t->cur_q = f->base_q_idx; memset(t->delta_lf, 0, sizeof t->delta_lf);
         memset(mem + 4 * n, 0, 6 * col_len);                   /* above context */
         for (r = p->row0; r < p->row1; r += step) {
@@ -476,6 +543,7 @@ static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Fr
             for (c = p->col0; c < p->col1; c += step) {
                 t->read_deltas = f->delta_q_present;
                 memset(t->cdef_idx, -1, sizeof t->cdef_idx);
+                av1_read_lr(t, r, c, step);
                 av1_decode_partition(p, r, c, q->sb128 ? AV1_B128 : 12);
             }
         }

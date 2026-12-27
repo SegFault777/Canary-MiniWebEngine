@@ -12,7 +12,7 @@
 
 A small, zero-dependency HTML5 + CSS3 rendering engine written in C99.
 
-**Current version: v0.15-o** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
+**Current version: v0.15-p** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
 `var()`, `calc()`, gradients, rounded corners, shadows) **plus a JavaScript subset**: an ECMAScript
 interpreter with a garbage-collected heap, regular expressions, and DOM bindings (queries, mutation,
 events, timers).
@@ -74,7 +74,7 @@ Latin-only binary (about 0.3 MB; about 3.2 MB with Chinese and Korean).
   `requestAnimationFrame` callback, not after all due callbacks of a tick (`tests/js/ticks.js`, output equals Node's).
 - **AVIF stage 2c, first part**: `tools/gen_av1tab.py` now also reads the syntax and semantics sections (213 tables), and
   `src/mwe_av1blk.h` selects the coefficient scan order and walks the partition tree and reads the intra mode, CDEF, delta, transform size and coefficient symbols, and `av1_decode_tiles()` parses whole tiles
-  of intra frames (not with loop restoration, segmentation, intrabc or palette blocks). AVIF images are still not drawn.
+  of intra frames including loop restoration symbols (not segmentation, intrabc or palette blocks). AVIF images are still not drawn.
 
 ## What is new in v0.14.1 - CI is green on Linux, macOS and Windows
 
