@@ -4,24 +4,23 @@
  * overflow. */
 #ifndef MWE_AV1TXFM_H
 #define MWE_AV1TXFM_H
-#include <stdint.h>
 
 static int av1_brev(int bits, int x) { int t = 0, i; for (i = 0; i < bits; i++) t += ((x >> i) & 1) << (bits - 1 - i); return t; }
 static int av1_cos128(int a) {
     a &= 255;
     return a <= 64 ? av1_Cos128_Lookup[a] : a <= 128 ? -av1_Cos128_Lookup[128 - a] : a <= 192 ? -av1_Cos128_Lookup[a - 128] : av1_Cos128_Lookup[256 - a];
 }
-static int av1_r12(int64_t x) { return (int)((x + 2048) >> 12); }
+static int av1_r12(long long x) { return (int)((x + 2048) >> 12); }
 
 /* butterfly rotation B( a, b, angle, flip ) */
 static void av1_b(int *t, int a, int b, int angle, int flip) {
-    int64_t c = av1_cos128(angle), s = av1_cos128(angle - 64);
+    long long c = av1_cos128(angle), s = av1_cos128(angle - 64);
     int x = av1_r12(t[a] * c - t[b] * s), y = av1_r12(t[a] * s + t[b] * c);
     t[a] = flip ? y : x; t[b] = flip ? x : y;
 }
 /* Hadamard rotation H( a, b, flip, r ) */
 static void av1_h(int *t, int a, int b, int flip, int r) {
-    int64_t x, y, lo = -((int64_t)1 << (r - 1)), hi = -lo - 1, u, v;
+    long long x, y, lo = -((long long)1 << (r - 1)), hi = -lo - 1, u, v;
     if (flip) { int k = a; a = b; b = k; }
     x = t[a]; y = t[b]; u = x + y; v = x - y;
     t[a] = (int)(u < lo ? lo : u > hi ? hi : u); t[b] = (int)(v < lo ? lo : v > hi ? hi : v);
@@ -65,8 +64,8 @@ static void av1_idct(int *T, int n, int r) {                 /* length 1 << n, 2
 }
 
 static void av1_iadst4(int *T) {
-    int64_t s0 = 1321 * (int64_t)T[0], s1 = 2482 * (int64_t)T[0], s2 = 3344 * (int64_t)T[1], s3 = 3803 * (int64_t)T[2],
-            s4 = 1321 * (int64_t)T[2], s5 = 2482 * (int64_t)T[3], s6 = 3803 * (int64_t)T[3], b7 = (int64_t)T[0] - T[2] + T[3], x3;
+    long long s0 = 1321 * (long long)T[0], s1 = 2482 * (long long)T[0], s2 = 3344 * (long long)T[1], s3 = 3803 * (long long)T[2],
+            s4 = 1321 * (long long)T[2], s5 = 2482 * (long long)T[3], s6 = 3803 * (long long)T[3], b7 = (long long)T[0] - T[2] + T[3], x3;
     s0 += s3; s1 -= s4; s3 = s2; s2 = 3344 * b7; s0 += s5; s1 -= s6; x3 = s0 + s1 - s3;
     T[0] = av1_r12(s0 + s3); T[1] = av1_r12(s1 + s3); T[2] = av1_r12(s2); T[3] = av1_r12(x3);
 }
@@ -112,7 +111,7 @@ static void av1_iadst(int *T, int n, int r) { if (n == 2) av1_iadst4(T); else if
 static void av1_iidentity(int *T, int n) {                   /* 2 <= n <= 5 */
     int i;
     AV1_FOR(i, 1 << n)
-        T[i] = n == 2 ? av1_r12(T[i] * (int64_t)5793) : n == 3 ? T[i] * 2 : n == 4 ? av1_r12(T[i] * (int64_t)11586) : T[i] * 4;
+        T[i] = n == 2 ? av1_r12(T[i] * (long long)5793) : n == 3 ? T[i] * 2 : n == 4 ? av1_r12(T[i] * (long long)11586) : T[i] * 4;
 }
 
 static void av1_iwht4(int *T, int shift) {                   /* lossless blocks */
