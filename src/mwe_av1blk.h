@@ -203,4 +203,136 @@ static int av1_read_tx_size(Av1Sym *s, Av1Cdf *c, int size, int lossless, int tx
     return tx;
 }
 
+/* ---- coefficients of one transform block (coeffs( ), intra blocks only) -------------------------------------------------------- */
+
+/* Context of all_zero. above / left: OR-ed or max-ed neighbour levels over the transform's width / height inside the frame.
+ * Luma: max level (full = the transform covers the whole block). Chroma: nonzero if any level or dc category is set
+ * (bigger = the block is larger than the transform). */
+static int av1_txb_skip_ctx(int plane, int above, int left, int full, int bigger) {
+    int mx, mn;
+    if (plane) return 7 + (above != 0) + (left != 0) + (bigger ? 3 : 0);
+    above = above > 255 ? 255 : above; left = left > 255 ? 255 : left;
+    mx = above > left ? above : left; mn = above < left ? above : left;
+    if (full) return 0;
+    if (!mx) return 1;
+    if (!mn) return 2 + (mx > 3);
+    return mx <= 3 ? 4 : mn <= 3 ? 5 : 6;
+}
+
+/* Context of dc_sign from the neighbours' dc categories summed as (+1 for 2, -1 for 1). */
+static int av1_dc_sign_ctx(int sum) { return sum < 0 ? 1 : sum > 0 ? 2 : 0; }
+
+typedef struct {
+    /* in */
+    int tx, plane, skip_ctx, dc_ctx;
+    int lossless, qindex, reduced_tx_set;
+    int intra_dir;                  /* YMode, or Filter_Intra_Mode_To_Intra_Dir[ ] with filter intra */
+    int uv_mode;
+    int luma_tx_type;               /* chroma ignores it: an intra chroma type follows from uv_mode */
+    /* out */
+    int tx_type, eob, cul_level, dc_category;
+    int quant[1024];                /* by position in the (at most 32 wide) coefficient block; signed */
+} Av1Coeffs;
+
+static int av1_tx_set_intra(int tx, int reduced) {          /* 0 DCT only, 1 TX_SET_INTRA_1, 2 TX_SET_INTRA_2 */
+    if (av1_Tx_Size_Sqr_Up[tx] >= 3) return 0;              /* TX_32X32 and up */
+    return reduced || av1_Tx_Size_Sqr[tx] == 2 ? 2 : 1;
+}
+
+static void av1_read_coeffs(Av1Sym *s, Av1Cdf *c, Av1Coeffs *k) {
+    int tx = k->tx, ptype = k->plane > 0, adj = av1_Adjusted_Tx_Size[tx];
+    int bwl = av1_Tx_Width_Log2[adj], width = 1 << bwl, height = av1_Tx_Height[adj], area = width * height;
+    int szctx = (av1_Tx_Size_Sqr[tx] + av1_Tx_Size_Sqr_Up[tx] + 1) >> 1, set = av1_tx_set_intra(tx, k->reduced_tx_set);
+    int multi, ept, eob, shift, i, n, cls, type = 0, cul = 0;
+    const unsigned short *scan; unsigned short *pc;
+
+    memset(k->quant, 0, sizeof k->quant);
+    k->eob = 0; k->cul_level = 0; k->dc_category = 0; k->tx_type = 0;
+    if (av1_sym_read(s, c->Txb_Skip_Cdf[szctx][k->skip_ctx], 2)) return;                 /* all_zero */
+
+    /* transform_type( ) is coded for luma only; compute_tx_type( ) derives the chroma one */
+    if (!k->plane) {
+        if (set && k->qindex > 0) {
+            if (set == 1) type = av1_Tx_Type_Intra_Inv_Set1[av1_sym_read(s, c->Intra_Tx_Type_Set1_Cdf[av1_Tx_Size_Sqr[tx]][k->intra_dir], 7)];
+            else type = av1_Tx_Type_Intra_Inv_Set2[av1_sym_read(s, c->Intra_Tx_Type_Set2_Cdf[av1_Tx_Size_Sqr[tx]][k->intra_dir], 5)];
+        }
+    } else if (!k->lossless && av1_Tx_Size_Sqr_Up[tx] <= 3) {
+        type = av1_Mode_To_Txfm[k->uv_mode];
+        if (!av1_Tx_Type_In_Set_Intra[set][type]) type = 0;
+    }
+    if (k->lossless || av1_Tx_Size_Sqr_Up[tx] > 3) type = 0;
+    k->tx_type = type;
+    cls = (type == 10 || type == 12 || type == 14) ? 2 : (type == 11 || type == 13 || type == 15) ? 1 : 0;  /* 2 vert, 1 horiz */
+    scan = av1_get_scan(tx, type);
+
+    /* end of block */
+    multi = (av1_Tx_Width_Log2[tx] < 5 ? av1_Tx_Width_Log2[tx] : 5) + (av1_Tx_Height_Log2[tx] < 5 ? av1_Tx_Height_Log2[tx] : 5) - 4;
+    switch (multi) {
+    case 0: pc = c->Eob_Pt_16_Cdf[ptype][cls != 0]; break;
+    case 1: pc = c->Eob_Pt_32_Cdf[ptype][cls != 0]; break;
+    case 2: pc = c->Eob_Pt_64_Cdf[ptype][cls != 0]; break;
+    case 3: pc = c->Eob_Pt_128_Cdf[ptype][cls != 0]; break;
+    case 4: pc = c->Eob_Pt_256_Cdf[ptype][cls != 0]; break;
+    case 5: pc = c->Eob_Pt_512_Cdf[ptype]; break;
+    default: pc = c->Eob_Pt_1024_Cdf[ptype]; break;
+    }
+    ept = av1_sym_read(s, pc, 5 + multi) + 1;
+    eob = ept < 2 ? ept : (1 << (ept - 2)) + 1;
+    shift = ept - 3;
+    if (shift >= 0) {
+        if (av1_sym_read(s, c->Eob_Extra_Cdf[szctx][ptype][ept - 3], 2)) eob += 1 << shift;
+        for (i = 1; i < ept - 2; i++) if (av1_sym_lit(s, 1)) eob += 1 << (ept - 3 - i);
+    }
+    if (eob > area) eob = area;
+    k->eob = eob;
+
+    /* levels, from the last coefficient back to the first */
+    for (n = eob - 1; n >= 0; n--) {
+        int pos = scan[n], row = pos >> bwl, col = pos - (row << bwl), level, mag = 0, ctx;
+        if (n == eob - 1) {
+            ctx = n == 0 ? 0 : n <= area / 8 ? 1 : n <= area / 4 ? 2 : 3;
+            level = 1 + av1_sym_read(s, c->Coeff_Base_Eob_Cdf[szctx][ptype][ctx], 3);
+        } else {
+            for (i = 0; i < 5; i++) {
+                int rr = row + av1_Sig_Ref_Diff_Offset[cls][i][0], rc = col + av1_Sig_Ref_Diff_Offset[cls][i][1];
+                if (rr < height && rc < width) { int v = k->quant[(rr << bwl) + rc]; mag += v < 3 ? v : 3; }
+            }
+            ctx = (mag + 1) >> 1; if (ctx > 4) ctx = 4;
+            if (cls) { int d = cls == 2 ? row : col; ctx += av1_Coeff_Base_Pos_Ctx_Offset[d < 2 ? d : 2]; }
+            else if (!pos) ctx = 0;
+            else ctx += av1_Coeff_Base_Ctx_Offset[tx][row < 4 ? row : 4][col < 4 ? col : 4];
+            level = av1_sym_read(s, c->Coeff_Base_Cdf[szctx][ptype][ctx], 4);
+        }
+        if (level > 2) {
+            mag = 0;
+            for (i = 0; i < 3; i++) {
+                int rr = row + av1_Mag_Ref_Offset_With_Tx_Class[cls][i][0], rc = col + av1_Mag_Ref_Offset_With_Tx_Class[cls][i][1];
+                if (rr < height && rc < width) { int v = k->quant[(rr << bwl) + rc]; mag += v < 15 ? v : 15; }
+            }
+            mag = (mag + 1) >> 1; if (mag > 6) mag = 6;
+            ctx = !pos ? mag : mag + ((cls == 0 ? row < 2 && col < 2 : cls == 1 ? col == 0 : row == 0) ? 7 : 14);
+            pc = c->Coeff_Br_Cdf[szctx < 3 ? szctx : 3][ptype][ctx];
+            for (i = 0; i < 4; i++) { int br = av1_sym_read(s, pc, 4); level += br; if (br < 3) break; }
+        }
+        k->quant[pos] = level;
+    }
+
+    /* signs and Golomb tails, first to last */
+    for (n = 0; n < eob; n++) {
+        int pos = scan[n], v = k->quant[pos], sign;
+        if (!v) continue;
+        sign = n ? (int)av1_sym_lit(s, 1) : av1_sym_read(s, c->Dc_Sign_Cdf[ptype][k->dc_ctx], 2);
+        if (v > 14) {
+            int len = 0, bit; unsigned x = 1;
+            do { len++; bit = (int)av1_sym_lit(s, 1); } while (!bit && len < 21);    /* a legal value needs at most 20 */
+            for (i = len - 2; i >= 0; i--) x = x * 2 + av1_sym_lit(s, 1);
+            v = (int)((x + 14) & 0xFFFFF);
+        }
+        if (!pos && v > 0) k->dc_category = sign ? 1 : 2;
+        cul += v; if (cul > 63) cul = 63;
+        k->quant[pos] = sign ? -v : v;
+    }
+    k->cul_level = cul;
+}
+
 #endif
