@@ -103,5 +103,7 @@ if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=unde
 else fail=$((fail+1)); echo "FAIL tiles.c build"; fi
 # 1D inverse transforms against floating point (src/mwe_av1txfm.h)
 if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w txfm.c -lm -o /tmp/avtxfm_t && /tmp/avtxfm_t; then pass=$((pass+1)); echo "ok   inverse transforms"; else fail=$((fail+1)); echo "FAIL inverse transforms"; fi
+# 2D inverse transform and dequantization
+if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -w txfm2.c -lm -o /tmp/avtxfm2_t && /tmp/avtxfm2_t; then pass=$((pass+1)); echo "ok   2D transforms"; else fail=$((fail+1)); echo "FAIL 2D transforms"; fi
 echo "avif tests: $pass passed, $fail failed"
 [ $fail = 0 ]

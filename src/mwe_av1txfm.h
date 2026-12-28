@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* AV1 one-dimensional inverse transforms (7.13.2). The step numbers in the comments are the specification's.
+/* AV1 inverse transforms (7.13.2, 7.13.3), dequantization and adding the residual. The step numbers in the comments are the specification's.
  * Include after mwe_av1.h. `r` is the intermediate clamping range in bits. Products are 64-bit so a damaged stream cannot
  * overflow. */
 #ifndef MWE_AV1TXFM_H
@@ -120,4 +120,59 @@ static void av1_iwht4(int *T, int shift) {                   /* lossless blocks 
     T[0] = a; T[1] = b; T[2] = c; T[3] = d;
 }
 #undef AV1_FOR
+/* ---- 2D inverse transform (7.13.3) and reconstruction (7.12.3) ----------------------------------------------------------------- */
+/* Which 1D transform a type uses along rows / columns: 0 DCT, 1 ADST, 2 identity. Bit n of a mask = transform type n. */
+static int av1_row_kind(int type) { return (0x0813 >> type & 1) ? 0 : (0xA1EC >> type & 1) ? 1 : 2; }
+static int av1_col_kind(int type) { return (0x0425 >> type & 1) ? 0 : (0x51DA >> type & 1) ? 1 : 2; }
+
+static void av1_1d(int *T, int kind, int n, int r) {
+    if (kind == 0) av1_idct(T, n, r); else if (kind == 1) av1_iadst(T, n, r); else av1_iidentity(T, n);
+}
+static int av1_round2(int x, int n) { return n ? (x + (1 << (n - 1))) >> n : x; }
+
+/* dq: dequantized coefficients, th rows of tw = min(32, size) values. res: h rows of w residuals. */
+static void av1_inverse_2d(const int *dq, int *res, int tx, int type, int lossless, int depth) {
+    int lw = av1_Tx_Width_Log2[tx], lh = av1_Tx_Height_Log2[tx], w = 1 << lw, h = 1 << lh, tw = w < 32 ? w : 32;
+    int rshift = lossless ? 0 : av1_Transform_Row_Shift[tx], cshift = lossless ? 0 : 4;
+    int rrange = depth + 8, crange = depth + 6 > 16 ? depth + 6 : 16, i, j, T[64];
+    int lim = 1 << (crange - 1);
+    for (i = 0; i < h; i++) {
+        for (j = 0; j < w; j++) T[j] = i < 32 && j < 32 ? dq[i * tw + j] : 0;
+        if (lw - lh == 1 || lh - lw == 1) for (j = 0; j < w; j++) T[j] = av1_r12(T[j] * (long long)2896);
+        if (lossless) av1_iwht4(T, 2); else av1_1d(T, av1_row_kind(type), lw, rrange);
+        for (j = 0; j < w; j++) {
+            int v = av1_round2(T[j], rshift);
+            res[i * w + j] = v < -lim ? -lim : v > lim - 1 ? lim - 1 : v;
+        }
+    }
+    for (j = 0; j < w; j++) {
+        for (i = 0; i < h; i++) T[i] = res[i * w + j];
+        if (lossless) av1_iwht4(T, 0); else av1_1d(T, av1_col_kind(type), lh, crange);
+        for (i = 0; i < h; i++) res[i * w + j] = av1_round2(T[i], cshift);
+    }
+}
+
+/* Dequantizes the coefficients of one block into dq. qdc / qac: get_dc_quant / get_ac_quant of the plane. qm_level: 15 = none. */
+static void av1_dequantize(const int *quant, int *dq, int tx, int type, int qdc, int qac, int qm_level, int chroma, int depth) {
+    int w = av1_Tx_Width[tx], h = av1_Tx_Height[tx], tw = w < 32 ? w : 32, th = h < 32 ? h : 32, i, n = tw * th;
+    int den = w * h > 2048 ? 4 : w * h > 512 ? 2 : 1, lim = 1 << (7 + depth);   /* 64x32 and up: 4; above 512 samples: 2 */
+    for (i = 0; i < n; i++) {
+        int q = i ? qac : qdc, v; long long d;
+        if (qm_level < 15 && type < 9) q = av1_round2(q * av1_Quantizer_Matrix[qm_level][chroma][av1_Qm_Offset[tx] + i], 5);
+        d = (long long)quant[i] * q;
+        v = (int)(((d < 0 ? -d : d) & 0xFFFFFF) / den); if (d < 0) v = -v;
+        dq[i] = v < -lim ? -lim : v > lim - 1 ? lim - 1 : v;
+    }
+}
+
+/* Adds a residual block to the frame, applying the FLIPADST mirrorings, clipped to the sample range. */
+static void av1_add_residual(unsigned short *dst, int stride, const int *res, int tx, int type, int depth) {
+    int w = av1_Tx_Width[tx], h = av1_Tx_Height[tx], max = (1 << depth) - 1, i, j;
+    int fud = type == 4 || type == 6 || type == 8 || type == 14, flr = type == 5 || type == 6 || type == 7 || type == 15;
+    for (i = 0; i < h; i++) for (j = 0; j < w; j++) {
+        unsigned short *p = dst + (fud ? h - 1 - i : i) * stride + (flr ? w - 1 - j : j);
+        int v = *p + res[i * w + j];
+        *p = (unsigned short)(v < 0 ? 0 : v > max ? max : v);
+    }
+}
 #endif
