@@ -56,6 +56,9 @@ int main(void) {
       av1_dequantize(q, out, 0, 0, 10, 20, 15, 0, 8); if (out[0] != 30 || out[1] != -100) { puts("dequant 4x4"); bad = 1; }
       av1_dequantize(q, out, 3, 0, 10, 20, 15, 0, 8); if (out[0] != 15 || out[1] != -50) { puts("dequant 32x32"); bad = 1; }
       av1_dequantize(q, out, 4, 0, 10, 20, 15, 0, 8); if (out[0] != 7 || out[1] != -25) { puts("dequant 64x64"); bad = 1; } }
+    /* the divisor of every transform size, as listed in 7.12.3 (TX_* order) */
+    { static const int den[19] = { 1, 1, 1, 2, 4, 1, 1, 1, 1, 2, 2, 4, 4, 1, 1, 1, 1, 2, 2 }; static int q[1024], out[1024]; q[0] = 8;
+      for (tx = 0; tx < 19; tx++) { av1_dequantize(q, out, tx, 0, 10, 10, 15, 0, 8); if (out[0] != 80 / den[tx]) { printf("divisor of tx %d\n", tx); bad = 1; } } }
     /* adding: FLIPADST types mirror, and samples are clipped */
     { unsigned short p[16]; int r[16] = { 300, -300 };
       for (i = 0; i < 16; i++) p[i] = 100;

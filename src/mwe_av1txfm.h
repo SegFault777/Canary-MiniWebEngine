@@ -139,6 +139,7 @@ static void av1_inverse_2d(const int *dq, int *res, int tx, int type, int lossle
     for (i = 0; i < h; i++) {
         for (j = 0; j < w; j++) T[j] = i < 32 && j < 32 ? dq[i * tw + j] : 0;
         if (lw - lh == 1 || lh - lw == 1) for (j = 0; j < w; j++) T[j] = av1_r12(T[j] * (long long)2896);
+        if (!lossless) for (j = 0; j < w; j++) { int m = 1 << (rrange - 1); T[j] = T[j] < -m ? -m : T[j] > m - 1 ? m - 1 : T[j]; }
         if (lossless) av1_iwht4(T, 2); else av1_1d(T, av1_row_kind(type), lw, rrange);
         for (j = 0; j < w; j++) {
             int v = av1_round2(T[j], rshift);
@@ -155,7 +156,7 @@ static void av1_inverse_2d(const int *dq, int *res, int tx, int type, int lossle
 /* Dequantizes the coefficients of one block into dq. qdc / qac: get_dc_quant / get_ac_quant of the plane. qm_level: 15 = none. */
 static void av1_dequantize(const int *quant, int *dq, int tx, int type, int qdc, int qac, int qm_level, int chroma, int depth) {
     int w = av1_Tx_Width[tx], h = av1_Tx_Height[tx], tw = w < 32 ? w : 32, th = h < 32 ? h : 32, i, n = tw * th;
-    int den = w * h > 2048 ? 4 : w * h > 512 ? 2 : 1, lim = 1 << (7 + depth);   /* 64x32 and up: 4; above 512 samples: 2 */
+    int den = w * h > 1024 ? 4 : w * h >= 512 ? 2 : 1, lim = 1 << (7 + depth);   /* 512 and 1024 samples: 2; larger: 4 */
     for (i = 0; i < n; i++) {
         int q = i ? qac : qdc, v; long long d;
         if (qm_level < 15 && type < 9) q = av1_round2(q * av1_Quantizer_Matrix[qm_level][chroma][av1_Qm_Offset[tx] + i], 5);

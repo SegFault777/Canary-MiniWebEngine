@@ -12,7 +12,7 @@
 
 A small, zero-dependency HTML5 + CSS3 rendering engine written in C99.
 
-**Current version: v0.15-r** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
+**Current version: v0.15-s** - large HTML5 / CSS3 subset (flexbox, grid, tables, floats, `@media`,
 `var()`, `calc()`, gradients, rounded corners, shadows) **plus a JavaScript subset**: an ECMAScript
 interpreter with a garbage-collected heap, regular expressions, and DOM bindings (queries, mutation,
 events, timers).
@@ -76,6 +76,9 @@ Latin-only binary (about 0.3 MB; about 3.2 MB with Chinese and Korean).
   `src/mwe_av1blk.h` selects the coefficient scan order and walks the partition tree and reads the intra mode, CDEF, delta, transform size and coefficient symbols, and `av1_decode_tiles()` parses whole tiles
   of intra frames including loop restoration symbols (not segmentation, intrabc or palette blocks). AVIF images are still not drawn.
 - **AVIF stage 3, first part**: the inverse transforms and dequantization (`src/mwe_av1txfm.h`), checked against floating point.
+- **AVIF stage 3, part 3**: intra prediction (all modes, filter intra, edge filters, chroma-from-luma) is wired into the tile
+  decoder. Files encoded without loop filter, CDEF and restoration decode to exactly libaom's samples. The loop filters
+  and the connection to the page renderer are still missing, so pages do not show AVIF images yet.
 
 ## What is new in v0.14.1 - CI is green on Linux, macOS and Windows
 

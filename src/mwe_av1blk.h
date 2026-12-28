@@ -3,6 +3,8 @@
  * Include after mwe_av1.h. TX sizes and types are the specification's numbers. */
 #ifndef MWE_AV1BLK_H
 #define MWE_AV1BLK_H
+#include "mwe_av1txfm.h"
+#include "mwe_av1pred.h"
 
 /* Number of coefficients a transform of this size codes: at most 32 x 32 (the rest of a 64-point transform is zero). */
 static int av1_scan_len(int tx) {
@@ -349,12 +351,20 @@ typedef struct {
     Av1Sym sym; Av1Cdf cdf; Av1Part part; Av1Coeffs co;
     int cur_q, delta_lf[4], read_deltas;
     signed char cdef_idx[4];
-    unsigned char *y_mode, *skip, *tx_size;                  /* per 4 x 4 block */
+    unsigned char *y_mode, *skip, *tx_size, *uv_mode;        /* per 4 x 4 block */
+    unsigned short *plane[3]; int stride[3];                 /* output samples; NULL = parse only */
+    unsigned char decoded[3][35][35];                        /* BlockDecoded of the superblock, offset by 1 */
+    int max_luma_w, max_luma_h;
+    int dq[1024], res[4096];
     unsigned char *above_level[3], *above_dc[3], *left_level[3], *left_dc[3];    /* per 4 x 4 column / row of each plane */
     int unsupported;
     int ref_wiener[3][2][3], ref_sgr[3][2];                  /* loop restoration: previous coefficients of the tile */
     long blocks, coded_tx;                                   /* statistics */
 } Av1Tiles;
+
+static void av1_tile_predict(Av1Tiles *t, int pl, int r, int c, int size, int txs, int px, int py, int inner_x, int inner_y,
+                             const Av1Modes *m);
+static void av1_tile_reconstruct(Av1Tiles *t, int pl, int px, int py);
 
 static void av1_tile_block(Av1Part *p, int r, int c, int size) {
     Av1Tiles *t = (Av1Tiles *)p->user; const Av1Seq *q = t->seq; const Av1Frame *f = t->f;
@@ -386,7 +396,7 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
     for (y = r; y < r + bh4 && y < rows; y++)
         for (x = c; x < c + bw4 && x < cols; x++) {
             size_t k = (size_t)y * cols + x;
-            t->y_mode[k] = m.y_mode; t->skip[k] = (unsigned char)skip; t->tx_size[k] = (unsigned char)tx;
+            t->y_mode[k] = m.y_mode; if (chroma) t->uv_mode[k] = m.uv_mode; t->skip[k] = (unsigned char)skip; t->tx_size[k] = (unsigned char)tx;
         }
 
     /* reset_block_context( ) and residual( ) */
@@ -408,6 +418,7 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
             for (j = 0; j < sh; j += h4) for (i = 0; i < sw; i += w4) {
                 int x4 = bx + i, y4 = by + j, level = 0, dc = 0;
                 if (x4 * 4 >= (cols * 4) >> sx || y4 * 4 >= (rows * 4) >> sy) continue;
+                if (t->plane[0]) av1_tile_predict(t, pl, r, c, size, txs, x4 * 4, y4 * 4, cx || i, cy || j, &m);
                 if (!skip) {
                     int above = 0, left = 0, dcsum = 0, bs = av1_Subsampled_Size[size][sx][sy];
                     int bw = 4 * av1_Num_4x4_Blocks_Wide[bs], bh = 4 * av1_Num_4x4_Blocks_High[bs];
@@ -430,6 +441,11 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
                     av1_read_coeffs(&t->sym, &t->cdf, &t->co);
                     level = t->co.cul_level; dc = t->co.dc_category;
                     t->coded_tx += t->co.eob > 0;
+                    if (t->plane[0] && t->co.eob > 0) av1_tile_reconstruct(t, pl, x4 * 4, y4 * 4);
+                }
+                {   /* BlockDecoded */
+                    int mask = q->sb128 ? 31 : 15, dr = (((y4 << sy) & mask) >> sy) + 1, dc4 = (((x4 << sx) & mask) >> sx) + 1, a2, b2;
+                    for (a2 = 0; a2 < h4 && dr + a2 < 35; a2++) for (b2 = 0; b2 < w4 && dc4 + b2 < 35; b2++) t->decoded[pl][dr + a2][dc4 + b2] = 1;
                 }
                 for (k = 0; k < w4; k++) { t->above_level[pl][x4 + k] = (unsigned char)level; t->above_dc[pl][x4 + k] = (unsigned char)dc; }
                 for (k = 0; k < h4; k++) { t->left_level[pl][y4 + k] = (unsigned char)level; t->left_dc[pl][y4 + k] = (unsigned char)dc; }
@@ -503,23 +519,89 @@ static void av1_read_lr(Av1Tiles *t, int r, int c, int sb4) {
     }
 }
 
+static int av1_is_smooth(int mode) { return mode >= 9 && mode <= 11; }
+
+/* predict_intra( ) for the transform block at plane position (px, py); inner_x / inner_y: it is not the block's first column / row. */
+static void av1_tile_predict(Av1Tiles *t, int pl, int r, int c, int size, int txs, int px, int py, int inner_x, int inner_y,
+                             const Av1Modes *m) {
+    Av1Part *p = &t->part; const Av1Seq *q = t->seq; Av1Pred a;
+    int sx = pl ? q->sx : 0, sy = pl ? q->sy : 0, cols = p->mi_cols;
+    int au = r - 1 >= p->row0, al = c - 1 >= p->col0, mask = q->sb128 ? 31 : 15;
+    int sr = (((py << sy) >> 2) & mask) >> sy, sc = (((px << sx) >> 2) & mask) >> sx;
+    int nx = av1_Tx_Width[txs] >> 2, ny = av1_Tx_Height[txs] >> 2;
+    int cfl = pl && m->uv_mode == AV1_UV_CFL_PRED, smooth = 0, ar, ac;
+    if (pl && q->sy && av1_Num_4x4_Blocks_High[size] == 1) au = r - 2 >= p->row0;
+    if (pl && q->sx && av1_Num_4x4_Blocks_Wide[size] == 1) al = c - 2 >= p->col0;
+    if (pl ? (pl && au) : au) {                              /* get_filter_type: the block above */
+        ar = r - 1; ac = c;
+        if (pl) { if (q->sx && !(c & 1)) ac++; if (q->sy && (r & 1)) ar--; }
+        if (ar >= 0 && ac < cols) smooth |= av1_is_smooth(pl ? t->uv_mode[(size_t)ar * cols + ac] : t->y_mode[(size_t)ar * cols + ac]);
+    }
+    if (al) {
+        ar = r; ac = c - 1;
+        if (pl) { if (q->sx && (c & 1)) ac--; if (q->sy && !(r & 1)) ar++; }
+        if (ar < p->mi_rows && ac >= 0) smooth |= av1_is_smooth(pl ? t->uv_mode[(size_t)ar * cols + ac] : t->y_mode[(size_t)ar * cols + ac]);
+    }
+    a.w = av1_Tx_Width[txs]; a.h = av1_Tx_Height[txs]; a.lw = av1_Tx_Width_Log2[txs]; a.lh = av1_Tx_Height_Log2[txs];
+    a.have_left = al || inner_x; a.have_above = au || inner_y;
+    a.have_above_right = t->decoded[pl][sr][sc + nx + 1];       /* [sr - 1][sc + nx] */
+    a.have_below_left = t->decoded[pl][sr + ny + 1][sc];        /* [sr + ny][sc - 1] */
+    a.mode = pl ? (cfl ? AV1_DC_PRED : m->uv_mode) : m->y_mode;
+    a.angle_delta = pl ? m->angle_uv : m->angle_y;
+    a.filter_mode = !pl && m->use_filter_intra ? m->filter_intra_mode : -1;
+    a.edge_filter = q->intra_edge; a.smooth_neighbour = smooth;
+    a.max_x = ((cols * 4) >> sx) - 1; a.max_y = ((p->mi_rows * 4) >> sy) - 1; a.depth = q->depth;
+    av1_predict_intra(&a, t->plane[pl], t->stride[pl], px, py);
+    if (cfl) av1_predict_cfl(t->plane[0], t->stride[0], t->plane[pl], t->stride[pl], px, py, a.lw, a.lh, q->sx, q->sy,
+                             pl == 1 ? m->cfl_u : m->cfl_v, t->max_luma_w, t->max_luma_h, q->depth);
+    if (!pl) { t->max_luma_w = px + a.w; t->max_luma_h = py + a.h; }
+}
+
+/* dequantization + inverse transform of the coefficients just read, added to the prediction */
+static void av1_tile_reconstruct(Av1Tiles *t, int pl, int px, int py) {
+    const Av1Frame *f = t->f; const Av1Seq *q = t->seq;
+    int base = f->delta_q_present ? t->cur_q : f->base_q_idx, tab = (q->depth - 8) >> 1;
+    int ddc = pl == 0 ? f->dq_ydc : pl == 1 ? f->dq_udc : f->dq_vdc, dac = pl == 0 ? 0 : pl == 1 ? f->dq_uac : f->dq_vac;
+    int tx = t->co.tx, type = t->co.tx_type, lossless = f->lossless[0];
+    av1_dequantize(t->co.quant, t->dq, tx, type, av1_Dc_Qlookup[tab][av1_clip3(0, 255, base + ddc)],
+                   av1_Ac_Qlookup[tab][av1_clip3(0, 255, base + dac)],
+                   f->using_qm && !lossless ? f->seg_qm_level[pl][0] : 15, pl > 0, q->depth);
+    av1_inverse_2d(t->dq, t->res, tx, type, lossless, q->depth);
+    av1_add_residual(t->plane[pl] + (size_t)py * t->stride[pl] + px, t->stride[pl], t->res, tx, type, q->depth);
+}
+
 /* Parses every tile of an intra frame. d: the buffer the frame's tile offsets refer to.
  * 1 = all tiles parsed and ended with valid padding, 0 = damaged stream or parser error, -1 = uses a tool not handled yet,
  * -2 = out of memory. */
-static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Frame *f, Av1Tiles *t) {
+static void av1_clear_block_decoded(Av1Tiles *t, int r, int c, int sb4) {
+    int pl, x, y;
+    memset(t->decoded, 0, sizeof t->decoded);
+    for (pl = 0; pl < t->seq->num_planes; pl++) {
+        int sx = pl ? t->seq->sx : 0, sy = pl ? t->seq->sy : 0, w = (t->part.col1 - c) >> sx, h = (t->part.row1 - r) >> sy;
+        for (y = -1; y <= (sb4 >> sy); y++) for (x = -1; x <= (sb4 >> sx); x++)
+            t->decoded[pl][y + 1][x + 1] = (y < 0 && x < w) || (x < 0 && y < h);
+        t->decoded[pl][(sb4 >> sy) + 1][0] = 0;
+    }
+}
+
+/* planes / strides: where to write the samples (each plane must cover the frame rounded up to 4x4 blocks plus 64 samples of
+ * slack in both directions), or NULL to parse without producing pixels. */
+static int av1_decode_frame(const unsigned char *d, const Av1Seq *q, const Av1Frame *f, Av1Tiles *t,
+                            unsigned short *const *planes, const int *strides) {
     int i, pl, r, c, ok = 1, rows = f->mi_rows, cols = f->mi_cols, qctx;
     size_t n = (size_t)rows * cols, col_len = (size_t)cols + 32, row_len = (size_t)rows + 32;
     unsigned char *mem;
     if (!f->intra || f->seg_enabled || f->allow_intrabc) return -1;
-    mem = (unsigned char *)MI_ALLOC(4 * n + 6 * col_len + 6 * row_len);
+    mem = (unsigned char *)MI_ALLOC(5 * n + 6 * col_len + 6 * row_len);
     if (!mem) return -2;
-    memset(mem, 0, 4 * n + 6 * col_len + 6 * row_len);
+    memset(mem, 0, 5 * n + 6 * col_len + 6 * row_len);
     memset(t, 0, sizeof *t);
     t->seq = q; t->f = f;
-    t->part.mi_sizes = mem; t->y_mode = mem + n; t->skip = mem + 2 * n; t->tx_size = mem + 3 * n;
+    t->part.mi_sizes = mem; t->y_mode = mem + n; t->skip = mem + 2 * n; t->tx_size = mem + 3 * n; t->uv_mode = mem + 4 * n;
+    if (planes) for (pl = 0; pl < q->num_planes; pl++) { t->plane[pl] = planes[pl]; t->stride[pl] = strides[pl]; }
     for (pl = 0; pl < 3; pl++) {
-        t->above_level[pl] = mem + 4 * n + 2 * pl * col_len; t->above_dc[pl] = t->above_level[pl] + col_len;
-        t->left_level[pl] = mem + 4 * n + 6 * col_len + 2 * pl * row_len; t->left_dc[pl] = t->left_level[pl] + row_len;
+        t->above_level[pl] = mem + 5 * n + 2 * pl * col_len; t->above_dc[pl] = t->above_level[pl] + col_len;
+        t->left_level[pl] = mem + 5 * n + 6 * col_len + 2 * pl * row_len; t->left_dc[pl] = t->left_level[pl] + row_len;
     }
     qctx = f->base_q_idx <= 20 ? 0 : f->base_q_idx <= 60 ? 1 : f->base_q_idx <= 120 ? 2 : 3;
     for (i = 0; i < f->ntiles && ok == 1; i++) {
@@ -537,12 +619,13 @@ static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Fr
             t->ref_sgr[pl][0] = av1_Sgrproj_Xqd_Mid[0]; t->ref_sgr[pl][1] = av1_Sgrproj_Xqd_Mid[1];
         }
         t->cur_q = f->base_q_idx; memset(t->delta_lf, 0, sizeof t->delta_lf);
-        memset(mem + 4 * n, 0, 6 * col_len);                   /* above context */
+        memset(mem + 5 * n, 0, 6 * col_len);                   /* above context */
         for (r = p->row0; r < p->row1; r += step) {
-            memset(mem + 4 * n + 6 * col_len, 0, 6 * row_len); /* left context */
+            memset(mem + 5 * n + 6 * col_len, 0, 6 * row_len); /* left context */
             for (c = p->col0; c < p->col1; c += step) {
                 t->read_deltas = f->delta_q_present;
                 memset(t->cdef_idx, -1, sizeof t->cdef_idx);
+                av1_clear_block_decoded(t, r, c, step);
                 av1_read_lr(t, r, c, step);
                 av1_decode_partition(p, r, c, q->sb128 ? AV1_B128 : 12);
             }
@@ -551,6 +634,10 @@ static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Fr
     }
     MI_FREE(mem);
     return ok;
+}
+
+static int av1_decode_tiles(const unsigned char *d, const Av1Seq *q, const Av1Frame *f, Av1Tiles *t) {
+    return av1_decode_frame(d, q, f, t, 0, 0);
 }
 
 #endif
