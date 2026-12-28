@@ -100,7 +100,7 @@ if $CC -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=unde
         if /tmp/avtiles_t "$f" >/dev/null 2>&1; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL tiles $f"; fi
     done
     echo "ok   tile parsing"
-    # decoded samples (no loop filter / CDEF / restoration) against libaom's output, byte for byte
+    # decoded samples (deblocking on for lf*, no CDEF / restoration) against libaom's output, byte for byte
     for f in data/pixels/*.avif; do
         if /tmp/avtiles_t "$f" /tmp/avpix.yuv >/dev/null 2>&1 && cmp -s /tmp/avpix.yuv "${f%.avif}.yuv"; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL pixels $f"; fi
     done

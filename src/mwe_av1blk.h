@@ -5,6 +5,7 @@
 #define MWE_AV1BLK_H
 #include "mwe_av1txfm.h"
 #include "mwe_av1pred.h"
+#include "mwe_av1lf.h"
 
 /* Number of coefficients a transform of this size codes: at most 32 x 32 (the rest of a 64-point transform is zero). */
 static int av1_scan_len(int tx) {
@@ -356,6 +357,8 @@ typedef struct {
     unsigned char decoded[3][35][35];                        /* BlockDecoded of the superblock, offset by 1 */
     int max_luma_w, max_luma_h;
     int dq[1024], res[4096];
+    unsigned char *lf_tx[3];                                 /* LoopfilterTxSizes */
+    signed char *lf_delta;                                   /* DeltaLFs, 4 per block */
     unsigned char *above_level[3], *above_dc[3], *left_level[3], *left_dc[3];    /* per 4 x 4 column / row of each plane */
     int unsupported;
     int ref_wiener[3][2][3], ref_sgr[3][2];                  /* loop restoration: previous coefficients of the tile */
@@ -396,6 +399,7 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
     for (y = r; y < r + bh4 && y < rows; y++)
         for (x = c; x < c + bw4 && x < cols; x++) {
             size_t k = (size_t)y * cols + x;
+            for (pl = 0; pl < 4; pl++) t->lf_delta[k * 4 + pl] = (signed char)t->delta_lf[pl];
             t->y_mode[k] = m.y_mode; if (chroma) t->uv_mode[k] = m.uv_mode; t->skip[k] = (unsigned char)skip; t->tx_size[k] = (unsigned char)tx;
         }
 
@@ -442,6 +446,11 @@ static void av1_tile_block(Av1Part *p, int r, int c, int size) {
                     level = t->co.cul_level; dc = t->co.dc_category;
                     t->coded_tx += t->co.eob > 0;
                     if (t->plane[0] && t->co.eob > 0) av1_tile_reconstruct(t, pl, x4 * 4, y4 * 4);
+                }
+                {   /* LoopfilterTxSizes */
+                    int a2, b2;
+                    for (a2 = 0; a2 < h4 && y4 + a2 < rows; a2++) for (b2 = 0; b2 < w4 && x4 + b2 < cols; b2++)
+                        t->lf_tx[pl][(size_t)(y4 + a2) * cols + x4 + b2] = (unsigned char)txs;
                 }
                 {   /* BlockDecoded */
                     int mask = q->sb128 ? 31 : 15, dr = (((y4 << sy) & mask) >> sy) + 1, dc4 = (((x4 << sx) & mask) >> sx) + 1, a2, b2;
@@ -592,16 +601,18 @@ static int av1_decode_frame(const unsigned char *d, const Av1Seq *q, const Av1Fr
     size_t n = (size_t)rows * cols, col_len = (size_t)cols + 32, row_len = (size_t)rows + 32;
     unsigned char *mem;
     if (!f->intra || f->seg_enabled || f->allow_intrabc) return -1;
-    mem = (unsigned char *)MI_ALLOC(5 * n + 6 * col_len + 6 * row_len);
+    mem = (unsigned char *)MI_ALLOC(12 * n + 6 * col_len + 6 * row_len);
     if (!mem) return -2;
-    memset(mem, 0, 5 * n + 6 * col_len + 6 * row_len);
+    memset(mem, 0, 12 * n + 6 * col_len + 6 * row_len);
     memset(t, 0, sizeof *t);
     t->seq = q; t->f = f;
     t->part.mi_sizes = mem; t->y_mode = mem + n; t->skip = mem + 2 * n; t->tx_size = mem + 3 * n; t->uv_mode = mem + 4 * n;
+    for (pl = 0; pl < 3; pl++) t->lf_tx[pl] = mem + (5 + pl) * n;
+    t->lf_delta = (signed char *)(mem + 8 * n);
     if (planes) for (pl = 0; pl < q->num_planes; pl++) { t->plane[pl] = planes[pl]; t->stride[pl] = strides[pl]; }
     for (pl = 0; pl < 3; pl++) {
-        t->above_level[pl] = mem + 5 * n + 2 * pl * col_len; t->above_dc[pl] = t->above_level[pl] + col_len;
-        t->left_level[pl] = mem + 5 * n + 6 * col_len + 2 * pl * row_len; t->left_dc[pl] = t->left_level[pl] + row_len;
+        t->above_level[pl] = mem + 12 * n + 2 * pl * col_len; t->above_dc[pl] = t->above_level[pl] + col_len;
+        t->left_level[pl] = mem + 12 * n + 6 * col_len + 2 * pl * row_len; t->left_dc[pl] = t->left_level[pl] + row_len;
     }
     qctx = f->base_q_idx <= 20 ? 0 : f->base_q_idx <= 60 ? 1 : f->base_q_idx <= 120 ? 2 : 3;
     for (i = 0; i < f->ntiles && ok == 1; i++) {
@@ -619,9 +630,9 @@ static int av1_decode_frame(const unsigned char *d, const Av1Seq *q, const Av1Fr
             t->ref_sgr[pl][0] = av1_Sgrproj_Xqd_Mid[0]; t->ref_sgr[pl][1] = av1_Sgrproj_Xqd_Mid[1];
         }
         t->cur_q = f->base_q_idx; memset(t->delta_lf, 0, sizeof t->delta_lf);
-        memset(mem + 5 * n, 0, 6 * col_len);                   /* above context */
+        memset(mem + 12 * n, 0, 6 * col_len);                   /* above context */
         for (r = p->row0; r < p->row1; r += step) {
-            memset(mem + 5 * n + 6 * col_len, 0, 6 * row_len); /* left context */
+            memset(mem + 12 * n + 6 * col_len, 0, 6 * row_len); /* left context */
             for (c = p->col0; c < p->col1; c += step) {
                 t->read_deltas = f->delta_q_present;
                 memset(t->cdef_idx, -1, sizeof t->cdef_idx);
@@ -631,6 +642,16 @@ static int av1_decode_frame(const unsigned char *d, const Av1Seq *q, const Av1Fr
             }
         }
         ok = t->unsupported ? -1 : av1_sym_exit(&t->sym);
+    }
+    if (ok == 1 && planes) {
+        Av1Lf lf;
+        lf.mi_rows = rows; lf.mi_cols = cols; lf.fw = f->fw; lf.fh = f->fh; lf.sx = q->sx; lf.sy = q->sy; lf.planes = q->num_planes;
+        lf.depth = q->depth; lf.sharp = f->lf_sharp; lf.delta_multi = f->delta_lf_multi; lf.delta_enabled = f->lf_delta_enabled;
+        lf.intra_delta = f->lf_ref_deltas[0];
+        for (i = 0; i < 4; i++) lf.level[i] = f->lf_level[i];
+        for (i = 0; i < 3; i++) lf.tx[i] = t->lf_tx[i];
+        lf.delta_lf = t->lf_delta;
+        if (lf.level[0] || lf.level[1]) av1_deblock(&lf, planes, strides);
     }
     MI_FREE(mem);
     return ok;
